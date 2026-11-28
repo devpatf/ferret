@@ -142,6 +142,25 @@ type ExportOptions struct { From, To time.Time; IncludeRecordings bool; Recordin
 ```
 (JSON tags in the real code are proper per-field tags; the shapes above are normative.)
 
+Additional (additive) audit API used by the CLI, integration and api:
+
+```go
+func (l *Log) Checkpoint(ctx context.Context) (*Checkpoint, error)        // force a checkpoint now (nil: nothing new)
+func (l *Log) CoveringCheckpoint(ctx context.Context, seq int64) (*Checkpoint, error) // for GET /audit/events/{seq}
+func (l *Log) RotateSigningKey(ctx context.Context) error                 // key.rotated, new key endorsed by the old one (gated by caller)
+func (l *Log) SigningPublicKey() (pub, keyID string)
+func (l *Log) Prune(ctx context.Context) (*PruneResult, error)            // retention (also run hourly by Run)
+func ContextWithActor(ctx context.Context, a Actor) context.Context       // actor for audit.exported / key.rotated
+func ExportDB(ctx context.Context, dbPath string, o ExportOptions, w io.Writer) error   // offline, read-only
+func VerifyDB(ctx context.Context, path string, o VerifyOptions) (*Report, error)       // offline
+func VerifyBundleDir(ctx context.Context, dir string, o VerifyOptions) (*Report, *BundleManifest, error)
+func ExtractBundle(r io.Reader, dir string) error
+func FetchS3(ctx context.Context, loc S3Location, latest int) ([]ExternalCheckpoint, int64, error) // --against
+```
+
+Event semantics: the writer always assigns `ts` (its own clock, monotonic within the chain); a non-zero
+`TS` passed to `Emit` is kept as `data.occurred_at`. Formats: `docs/audit-format.md`.
+
 ### 4.2 recording (implemented by **audit**, consumed by ssh/api)
 
 ```go
@@ -155,6 +174,8 @@ func (s *Store) Info(ctx context.Context, id string) (*Info, error)
 func (s *Store) Verify(ctx context.Context, id string) (*VerifyResult, error)
 func (s *Store) Search(ctx context.Context, q string, limit int) ([]SearchHit, error)
 func (s *Store) Prune(ctx context.Context, olderThan time.Time) (int, error)
+func (s *Store) Close() error                                                    // closes index.db
+func VerifyDir(dir string) (*VerifyResult, *Manifest, error)                       // offline, no Store
 type Info struct { ID, SessionID string; Started time.Time; Ended *time.Time; Bytes int64; Chunks int; Duration float64; Head string; Sealed bool }
 type VerifyResult struct { OK bool; Chunks int; Head string; SealedSeq int64; Error string }
 type SearchHit struct { RecordingID, SessionID string; Offset float64; Snippet string }
