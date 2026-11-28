@@ -21,6 +21,8 @@ var (
 	ErrApprovalDenied   = errors.New("login was denied in the browser")
 	ErrApprovalExpired  = errors.New("login approval expired")
 	ErrApprovalCanceled = errors.New("login approval canceled")
+	// ErrBrowserLoginDisabled is returned by Begin when security.browser_login is off.
+	ErrBrowserLoginDisabled = errors.New("browser login is disabled")
 )
 
 // Approval states.
@@ -72,6 +74,9 @@ func NormalizeCode(c string) string {
 func (a *Approvals) Begin(ctx context.Context, req core.LoginApprovalRequest) (*core.LoginApproval, error) {
 	if req.Purpose != core.ApprovalLogin && req.Purpose != core.ApprovalConfirm {
 		return nil, fmt.Errorf("approvals: unknown purpose %q", req.Purpose)
+	}
+	if req.Purpose == core.ApprovalLogin && !a.s.BoolSetting(ctx, "security.browser_login", true) {
+		return nil, ErrBrowserLoginDisabled
 	}
 	p := &pendingApproval{req: req, state: ApprovalPending, done: make(chan struct{})}
 	if req.Purpose == core.ApprovalConfirm {

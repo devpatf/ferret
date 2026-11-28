@@ -586,6 +586,7 @@ func (s *Server) cutOff(r *http.Request, u *core.User, reason string) {
 		}
 	}
 	_, _ = s.st.DeleteUserWebSessions(ctx, u.ID)
+	_ = s.st.DeleteUserAPITokens(ctx, u.ID)
 }
 
 func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {

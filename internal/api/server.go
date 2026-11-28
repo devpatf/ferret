@@ -132,9 +132,13 @@ func (s *Server) Handler() http.Handler { return s.handler }
 // ServeHTTP implements http.Handler.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.handler.ServeHTTP(w, r) }
 
-// Run starts the API background jobs (OIDC revalidation, session pruning, JIT expiry, dual-control
-// expiry) until ctx is done.
+// Run logs the first-run setup URL (if no user exists) and runs the API background jobs (OIDC
+// revalidation, web session pruning, JIT expiry, dual-control expiry) until ctx is done.
 func (s *Server) Run(ctx context.Context) error {
+	// first start: log the one-time setup URL
+	if _, err := s.o.Auth.InitSetup(ctx); err != nil {
+		s.log.Error("setup token", "err", err)
+	}
 	var wg sync.WaitGroup
 	wg.Add(3)
 	go func() { defer wg.Done(); _ = s.o.Auth.Run(ctx) }()
