@@ -370,7 +370,7 @@ to `/login?error=…`) so that no SSO user can be provisioned before the first l
 | CRUD | `/api/v1/targets[/{id}]` | Target JSON (+ `secret` write-only field for key/password auth, `secret_set: bool` in responses) |
 | POST | `/api/v1/targets/{id}/test` | → sshd.TargetTest |
 | POST | `/api/v1/targets/{id}/pin` | `{fingerprint}` (must equal the last test result) |
-| CRUD | `/api/v1/users[/{id}]`, PUT `/api/v1/users/{id}/roles` `{roles:[]}`, POST `/api/v1/users/{id}/disable` \| `/enable` | User + `roles, groups`; POST/PATCH `{name, email, display_name, password?, break_glass?}`; DELETE **R**; disable revokes certs, kills sessions; **privileged changes** (below) |
+| CRUD | `/api/v1/users[/{id}]`, PUT `/api/v1/users/{id}/roles` `{roles:[]}`, POST `/api/v1/users/{id}/disable` \| `/enable` | User + `roles, groups`; POST/PATCH `{name, email, display_name, password?, break_glass?}`; DELETE **R**; disable revokes certs, kills SSH and web sessions, deletes API tokens; a password change ends the user's web sessions (except the caller's own) and API tokens; **privileged changes** (below) |
 | CRUD | `/api/v1/groups[/{id}]`, PUT `/members` `{user_ids}`, PUT `/roles` `{roles}` | Group = `{id, name, source, idp_ref, members:[user ids], roles:[], managed_by}`; IdP groups are read-only (409); **privileged changes** (below) |
 | GET | `/api/v1/identity-providers`, `/api/v1/identity-providers/{id}/preview?user=` | read-only (from config) |
 | CRUD | `/api/v1/policies[/{id}]` | core.Policy; validated by `policy.Validate` |

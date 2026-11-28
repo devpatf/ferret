@@ -356,8 +356,22 @@ func (s *Server) notifyStaffPassword(r *http.Request, u *core.User, p *store.Pro
 	s.notifyAuditors(r, audit.TUserChanged, "Password of a staff account reset", fmt.Sprintf("%s reset the password of %s.", by, u.Name))
 }
 
-// afterPasswordChange is called after a password was changed by an administrator.
-func (s *Server) afterPasswordChange(r *http.Request, u *core.User) {}
+// afterPasswordChange ends the web sessions and API tokens of u after its password was changed or
+// reset (L5); the caller's own session survives a change of its own password.
+func (s *Server) afterPasswordChange(r *http.Request, u *core.User) {
+	ctx := r.Context()
+	keep := ""
+	if p := pr(r); p.sess != nil && p.sess.User.ID == u.ID {
+		keep = p.sess.Record.IDHash
+	}
+	n, _ := s.st.DeleteUserWebSessionsExcept(ctx, u.ID, keep)
+	toks, _ := s.st.ListAPITokens(ctx, u.ID)
+	if n > 0 || len(toks) > 0 {
+		_ = s.emit(r, audit.Event{Type: audit.TAuthLogout, Severity: audit.SevNotice, Subject: userSubject(u),
+			Data: map[string]any{"reason": "password_changed", "web_sessions": n, "api_tokens": len(toks)}})
+	}
+	_ = s.st.DeleteUserAPITokens(ctx, u.ID)
+}
 
 // applyPrivilegedProposal applies an approved privileged-change proposal.
 func (s *Server) applyPrivilegedProposal(r *http.Request, p *store.Proposal, v privValue) error {

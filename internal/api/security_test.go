@@ -385,3 +385,56 @@ func TestSecIdPRoleMapConflict(t *testing.T) {
 		t.Fatal("conflict must be audited (high) and notified")
 	}
 }
+
+// L5: a password reset ends the user's web sessions and API tokens; disabling ends everything.
+func TestSecPasswordResetEndsSessionsAndTokens(t *testing.T) {
+	h := newHarness(t)
+	h.user("alice", core.RoleAdmin)
+	h.user("bob")
+	alice, bob := h.login("alice"), h.login("bob")
+	h.clock.Advance(31 * time.Second)
+	if r := bob.do("POST", "/api/v1/auth/reauth", map[string]any{"password": h.passwd}); r.Code != 200 {
+		t.Fatalf("reauth: %d %s", r.Code, r.Body)
+	}
+	var tok struct {
+		Secret string `json:"secret"`
+	}
+	bob.do("POST", "/api/v1/me/tokens", map[string]any{"name": "laptop", "scopes": []string{"read"}}).json(&tok)
+	tc := &client{h: h, bearer: tok.Secret, ip: "203.0.113.9:1"}
+	if r := tc.do("GET", "/api/v1/my/targets", nil); r.Code != 200 {
+		t.Fatalf("token: %d", r.Code)
+	}
+	if r := alice.do("PATCH", "/api/v1/users/bob", map[string]any{"password": "a-new-password-1"}); r.Code != 200 {
+		t.Fatalf("reset: %d %s", r.Code, r.Body)
+	}
+	if r := bob.do("GET", "/api/v1/me", nil); r.Code != 401 {
+		t.Fatalf("web session survived the password reset: %d", r.Code)
+	}
+	if r := tc.do("GET", "/api/v1/my/targets", nil); r.Code != 401 {
+		t.Fatalf("API token survived the password reset: %d", r.Code)
+	}
+	// changing one's own password keeps the current session
+	h.clock.Advance(31 * time.Second)
+	alice.do("POST", "/api/v1/auth/reauth", map[string]any{"password": h.passwd, "totp": h.code("alice")})
+	if r := alice.do("PATCH", "/api/v1/users/alice", map[string]any{"password": "a-new-password-2"}); r.Code != 200 {
+		t.Fatalf("own password: %d %s", r.Code, r.Body)
+	}
+	if r := alice.do("GET", "/api/v1/me", nil); r.Code != 200 {
+		t.Fatalf("own session ended: %d", r.Code)
+	}
+	// disabling ends web sessions, tokens and certificates
+	bob2 := h.client()
+	r := bob2.do("POST", "/api/v1/auth/login", map[string]string{"username": "bob", "password": "a-new-password-1"})
+	if r.Code != 200 {
+		t.Fatalf("login with new password: %d", r.Code)
+	}
+	if r = alice.do("POST", "/api/v1/users/bob/disable", nil); r.Code != 200 {
+		t.Fatalf("disable: %d", r.Code)
+	}
+	if r = bob2.do("GET", "/api/v1/me", nil); r.Code != 401 {
+		t.Fatalf("session of disabled user: %d", r.Code)
+	}
+	if !contains(h.ca.revoked, mustUser(h, "bob").ID) {
+		t.Fatal("certificates of disabled user not revoked")
+	}
+}
