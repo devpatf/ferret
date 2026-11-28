@@ -68,21 +68,21 @@ func (f Finding) String() string {
 
 // Report is the detailed result of a verification.
 type Report struct {
-	OK                  bool              `json:"ok"`
-	FirstSeq            int64             `json:"first_seq"`
-	LastSeq             int64             `json:"last_seq"`
-	Head                ChainPos          `json:"head"`
-	Events              int64             `json:"events"`
-	Checkpoints         int               `json:"checkpoints"`
-	CheckpointsVerified int               `json:"checkpoints_verified"`
-	TSATokens           int               `json:"tsa_tokens"`
-	TSAVerified         int               `json:"tsa_verified"`
-	SealsVerified       int64             `json:"seals_verified"`
-	SealChecked         bool              `json:"seal_checked"`
-	ExternalCheckpoints int               `json:"external_checkpoints"`
-	Keys                []KeyInfo         `json:"keys"`
-	Findings            []Finding         `json:"findings"`
-	Notes               []string          `json:"notes,omitempty"`
+	OK                  bool               `json:"ok"`
+	FirstSeq            int64              `json:"first_seq"`
+	LastSeq             int64              `json:"last_seq"`
+	Head                ChainPos           `json:"head"`
+	Events              int64              `json:"events"`
+	Checkpoints         int                `json:"checkpoints"`
+	CheckpointsVerified int                `json:"checkpoints_verified"`
+	TSATokens           int                `json:"tsa_tokens"`
+	TSAVerified         int                `json:"tsa_verified"`
+	SealsVerified       int64              `json:"seals_verified"`
+	SealChecked         bool               `json:"seal_checked"`
+	ExternalCheckpoints int                `json:"external_checkpoints"`
+	Keys                []KeyInfo          `json:"keys"`
+	Findings            []Finding          `json:"findings"`
+	Notes               []string           `json:"notes,omitempty"`
 	Recordings          map[string]RecSeal `json:"-"`
 	suppressed          int
 	maxFindings         int
@@ -619,4 +619,3 @@ func verifyChain(ctx context.Context, src chainSource, opts VerifyOptions) (*Rep
 	}
 	return rep, nil
 }
-

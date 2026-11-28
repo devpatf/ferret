@@ -23,10 +23,10 @@ import (
 // ---------- file (JSONL) ----------
 
 type fileSink struct {
-	path      string
+	path string
 	hb   bool
-	mu        sync.Mutex
-	f         *os.File
+	mu   sync.Mutex
+	f    *os.File
 }
 
 func newFileSink(cfg SinkConfig) (sink, error) {
@@ -85,7 +85,7 @@ func (s *fileSink) heartbeat(_ context.Context, hb heartbeat) error {
 	return s.write(append(b, '\n'))
 }
 
-func (s *fileSink) minAge() time.Duration { return 0 }
+func (s *fileSink) minAge() time.Duration  { return 0 }
 func (s *fileSink) detail() map[string]any { return map[string]any{"path": s.path} }
 func (s *fileSink) close() error {
 	s.mu.Lock()
@@ -221,4 +221,3 @@ func (s *webhookSink) close() error {
 	s.client.CloseIdleConnections()
 	return nil
 }
-

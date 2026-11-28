@@ -168,7 +168,7 @@ func (s *syslogSink) heartbeat(ctx context.Context, hb heartbeat) error {
 		map[string]string{"seq": strconv.FormatInt(hb.Head.Seq, 10), "hash": hb.Head.Hash}, []string{"seq", "hash"}, body)})
 }
 
-func (s *syslogSink) minAge() time.Duration { return 0 }
+func (s *syslogSink) minAge() time.Duration  { return 0 }
 func (s *syslogSink) detail() map[string]any { return map[string]any{"address": s.addr} }
 func (s *syslogSink) close() error {
 	s.mu.Lock()
