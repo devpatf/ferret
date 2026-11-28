@@ -2092,8 +2092,15 @@ components:
       additionalProperties: true
     RecordingVerifyResult:
       type: object
-      description: recording.VerifyResult
-      additionalProperties: true
+      description: recording.VerifyResult – the manifest is never trusted; ok only with a matching recording.sealed event
+      properties:
+        ok: { type: boolean }
+        status: { type: string, enum: [sealed, partial, unverified, failed] }
+        chunks: { type: integer }
+        head: { type: string }
+        sealed_seq: { type: integer, description: "seq of the recording.sealed audit event (0 if not sealed)" }
+        anchor_seq: { type: integer, description: "seq of the last anchoring audit event for partial recordings" }
+        error: { type: string }
     SearchHit:
       type: object
       properties:

@@ -132,6 +132,11 @@ function VerifyBadge({ id, t }: { id: string; t: TFunc }) {
 }
 
 function VerifyState({ v, t }: { v: RecordingVerify; t: TFunc }) {
+  // Only "failed" means tampering; a running/crashed recording is "partial" and one without an
+  // anchoring audit event is "unverified" (the manifest alone is never trusted).
+  if (v.status === "partial")
+    return <IntegrityBadge state="pending">{v.anchor_seq ? t("session.verifyPartialAt", { seq: fseq(v.anchor_seq) }) : t("session.verifyPartial")}</IntegrityBadge>;
+  if (v.status === "unverified") return <IntegrityBadge state="unknown">{t("session.verifyUnanchored")}</IntegrityBadge>;
   if (!v.ok) return <IntegrityBadge state="broken">{t("session.verifyBroken")}</IntegrityBadge>;
   if (v.sealed_seq) return <IntegrityBadge state="sealed">{t("session.sealedAt", { seq: fseq(v.sealed_seq) })}</IntegrityBadge>;
   return <IntegrityBadge state="verified">{t("session.verifiedChunks", { n: v.chunks })}</IntegrityBadge>;

@@ -274,9 +274,12 @@ export interface RecordingInfo {
 }
 export interface RecordingVerify {
   ok: boolean;
+  /** sealed | partial (running or crashed, verified up to the last checkpoint) | unverified | failed */
+  status?: "sealed" | "partial" | "unverified" | "failed";
   chunks: number;
   head: string;
   sealed_seq: number;
+  anchor_seq?: number;
   error?: string;
 }
 export interface SearchHit {
