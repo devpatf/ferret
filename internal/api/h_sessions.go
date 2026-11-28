@@ -252,9 +252,17 @@ func (s *Server) searchRecordings(w http.ResponseWriter, r *http.Request) {
 
 // ---------- WebSockets ----------
 
-func (s *Server) acceptWS(w http.ResponseWriter, r *http.Request) (*websocket.Conn, bool) {
+// wsOriginOK enforces a same-origin WebSocket handshake (cookies are sent cross-site for WS).
+func (s *Server) wsOriginOK(w http.ResponseWriter, r *http.Request) bool {
 	if o := r.Header.Get("Origin"); o == "" || !strings.EqualFold(o, s.origin) {
 		writeErr(w, http.StatusForbidden, CodeForbidden, "invalid origin")
+		return false
+	}
+	return true
+}
+
+func (s *Server) acceptWS(w http.ResponseWriter, r *http.Request) (*websocket.Conn, bool) {
+	if !s.wsOriginOK(w, r) {
 		return nil, false
 	}
 	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{s.host}})
@@ -269,6 +277,9 @@ func (s *Server) liveSession(w http.ResponseWriter, r *http.Request) {
 	id := pr(r).id
 	if !s.canViewRecordings(r, id) {
 		writeErr(w, http.StatusForbidden, CodeForbidden, "watching sessions is not permitted for your role")
+		return
+	}
+	if !s.wsOriginOK(w, r) {
 		return
 	}
 	sid := chi.URLParam(r, "id")
