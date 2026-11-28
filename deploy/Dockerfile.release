@@ -5,7 +5,7 @@ RUN mkdir -p /var/lib/ferret && chown 65532:65532 /var/lib/ferret && chmod 700 /
 FROM gcr.io/distroless/static-debian12:nonroot
 ARG TARGETARCH
 COPY --from=datadir --chown=65532:65532 /var/lib/ferret /var/lib/ferret
-COPY dist/ferret-linux-${TARGETARCH} /usr/bin/ferret
+COPY --chmod=0755 dist/ferret-linux-${TARGETARCH} /usr/bin/ferret
 USER nonroot:nonroot
 VOLUME ["/var/lib/ferret"]
 EXPOSE 2222 8080

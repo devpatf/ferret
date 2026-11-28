@@ -133,6 +133,13 @@ jobs:
           provenance: false
           push: true
           tags: ${{ steps.tags.outputs.list }}
+      - name: smoke test the pushed image (both architectures)
+        env:
+          REF: ${{ needs.version.outputs.image }}@${{ steps.build.outputs.digest }}
+        run: |
+          for p in linux/amd64 linux/arm64; do
+            docker run --rm --platform "$p" "$REF" --version | tee /dev/stderr | grep -q "ferret ${{ needs.version.outputs.version }}"
+          done
       - uses: sigstore/cosign-installer@v3
       - name: sign image
         run: cosign sign --yes "${{ needs.version.outputs.image }}@${{ steps.build.outputs.digest }}"
