@@ -24,7 +24,7 @@ services:
     volumes: ["./dex.yaml:/etc/dex/config.yaml:ro"]
     mem_limit: 64m
   minio:
-    image: quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z
+    image: ${MINIO_IMAGE:-pgsty/minio:RELEASE.2026-08-04T00-00-00Z}  # community MinIO build; upstream images are discontinued
     restart: unless-stopped
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
