@@ -87,24 +87,100 @@ func Load(path string) (*Config, error) {
 	return c, c.Validate()
 }
 
+// applyEnv applies FERRET_* environment overrides. Every bootstrap setting can be given this way,
+// so a container needs no config file (docker compose with a .env file).
 func (c *Config) applyEnv() {
 	set := func(dst *string, env string) {
 		if v := os.Getenv(env); v != "" {
 			*dst = v
 		}
 	}
+	list := func(dst *[]string, env string) {
+		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
+			*dst = splitList(v)
+		}
+	}
+	flag := func(dst *bool, env string) {
+		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
+			*dst = v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes")
+		}
+	}
 	set(&c.Listen.SSH, "FERRET_LISTEN_SSH")
 	set(&c.Listen.HTTP, "FERRET_LISTEN_HTTP")
+	set(&c.Listen.Metrics, "FERRET_LISTEN_METRICS")
+	flag(&c.Listen.ProxyProtocol, "FERRET_PROXY_PROTOCOL")
+	list(&c.Listen.TrustedProxies, "FERRET_TRUSTED_PROXIES")
 	set(&c.PublicURL, "FERRET_PUBLIC_URL")
+	set(&c.SSHPublicHost, "FERRET_SSH_PUBLIC_HOST")
 	set(&c.DataDir, "FERRET_DATA_DIR")
 	set(&c.MasterKeyFile, "FERRET_MASTER_KEY_FILE")
-	set(&c.SSHPublicHost, "FERRET_SSH_PUBLIC_HOST")
 	if os.Getenv("FERRET_MASTER_KEY") != "" && c.MasterKeyEnv == "" && c.MasterKeyFile == "" {
 		c.MasterKeyEnv = "FERRET_MASTER_KEY"
 	}
-	if v := os.Getenv("FERRET_TRUSTED_PROXIES"); v != "" {
-		c.Listen.TrustedProxies = strings.Split(v, ",")
+	set(&c.JumpSuffix, "FERRET_JUMP_SUFFIX")
+	list(&c.EgressIPs, "FERRET_EGRESS_IPS")
+	list(&c.ReservedLogins, "FERRET_RESERVED_LOGINS")
+	set(&c.Banner, "FERRET_BANNER")
+	flag(&c.Dev, "FERRET_DEV")
+	set(&c.Log.Level, "FERRET_LOG_LEVEL")
+	set(&c.Log.Format, "FERRET_LOG_FORMAT")
+
+	// One OIDC provider can be configured through the environment (more need ferret.yaml).
+	if iss := os.Getenv("FERRET_OIDC_ISSUER"); iss != "" {
+		p := OIDCProvider{ID: "sso", Issuer: iss}
+		set(&p.ID, "FERRET_OIDC_ID")
+		set(&p.Name, "FERRET_OIDC_NAME")
+		set(&p.ClientID, "FERRET_OIDC_CLIENT_ID")
+		set(&p.ClientSecret, "FERRET_OIDC_CLIENT_SECRET")
+		set(&p.ClientSecretFile, "FERRET_OIDC_CLIENT_SECRET_FILE")
+		set(&p.GroupsClaim, "FERRET_OIDC_GROUPS_CLAIM")
+		set(&p.UsernameClaim, "FERRET_OIDC_USERNAME_CLAIM")
+		list(&p.Scopes, "FERRET_OIDC_SCOPES")
+		list(&p.AllowedGroups, "FERRET_OIDC_ALLOWED_GROUPS")
+		if v := os.Getenv("FERRET_OIDC_ROLE_MAP"); v != "" {
+			p.RoleMap = splitMap(v)
+		}
+		if v := os.Getenv("FERRET_OIDC_GROUP_MAP"); v != "" {
+			p.GroupMap = splitMap(v)
+		}
+		flag(&p.AssumeFreshReauth, "FERRET_OIDC_ASSUME_FRESH_REAUTH")
+		if v := strings.TrimSpace(os.Getenv("FERRET_OIDC_AUTO_CREATE")); v != "" {
+			b := v == "1" || strings.EqualFold(v, "true")
+			p.AutoCreate = &b
+		}
+		replaced := false
+		for i := range c.OIDC {
+			if c.OIDC[i].ID == p.ID {
+				c.OIDC[i], replaced = p, true
+			}
+		}
+		if !replaced {
+			c.OIDC = append(c.OIDC, p)
+		}
 	}
+}
+
+// splitList splits "a, b,c" into trimmed non-empty items.
+func splitList(v string) []string {
+	var out []string
+	for _, s := range strings.Split(v, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// splitMap parses "group=role, other=role".
+func splitMap(v string) map[string]string {
+	out := map[string]string{}
+	for _, kv := range splitList(v) {
+		k, val, ok := strings.Cut(kv, "=")
+		if ok && strings.TrimSpace(k) != "" {
+			out[strings.TrimSpace(k)] = strings.TrimSpace(val)
+		}
+	}
+	return out
 }
 
 func (c *Config) defaults() {

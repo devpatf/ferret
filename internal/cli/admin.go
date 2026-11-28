@@ -114,6 +114,9 @@ type adminEnv struct {
 }
 
 func openAdminEnv(ctx context.Context, cfgPath string, unaudited bool, errOut io.Writer) (*adminEnv, error) {
+	if _, err := os.Stat(cfgPath); errors.Is(err, os.ErrNotExist) && os.Getenv("FERRET_PUBLIC_URL") != "" {
+		cfgPath = "" // container without a config file: FERRET_* environment only
+	}
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return nil, err

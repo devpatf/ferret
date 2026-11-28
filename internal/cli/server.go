@@ -2,9 +2,13 @@ package cli
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -21,6 +25,13 @@ func init() {
 			Use:   "server",
 			Short: "Run the Ferret server (SSH bastion, web UI and API)",
 			RunE: func(cmd *cobra.Command, _ []string) error {
+				// Without an explicit --config a missing default file means "configure from FERRET_*
+				// environment variables only" (docker compose with a .env file).
+				if !cmd.Flags().Changed("config") && os.Getenv("FERRET_CONFIG") == "" {
+					if _, err := os.Stat(cfgPath); errors.Is(err, os.ErrNotExist) {
+						cfgPath = ""
+					}
+				}
 				cfg, err := config.Load(cfgPath)
 				if err != nil {
 					return err
@@ -32,6 +43,32 @@ func init() {
 		}
 		cmd.Flags().StringVarP(&cfgPath, "config", "c", envDefault("FERRET_CONFIG", "/etc/ferret/ferret.yaml"), "config file")
 		root.AddCommand(cmd)
+
+		// healthcheck for container runtimes without curl/wget (distroless image).
+		var url string
+		hc := &cobra.Command{
+			Use:   "healthcheck",
+			Short: "Exit 0 if the local server answers /readyz (for Docker HEALTHCHECK)",
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				ctx, cancel := context.WithTimeout(cmd.Context(), 4*time.Second)
+				defer cancel()
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+				if err != nil {
+					return err
+				}
+				res, err := http.DefaultClient.Do(req)
+				if err != nil {
+					return err
+				}
+				res.Body.Close()
+				if res.StatusCode != http.StatusOK {
+					return fmt.Errorf("%s: %s", url, res.Status)
+				}
+				return nil
+			},
+		}
+		hc.Flags().StringVar(&url, "url", envDefault("FERRET_HEALTHCHECK_URL", "http://127.0.0.1:8080/readyz"), "readiness URL")
+		root.AddCommand(hc)
 	})
 
 	// `ferret admin …` commands that modify the local database write to the audit chain. Only one

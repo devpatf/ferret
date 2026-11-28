@@ -1,0 +1,13 @@
+# Overlay: build the image from this checkout instead of pulling it from the registry.
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+# On the development workstation the build compiles Go → run it under scripts/with-go-lock.
+services:
+  ferret:
+    image: ${FERRET_IMAGE:-ferret/ferret}:${FERRET_TAG:-local}
+    pull_policy: build
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        VERSION: ${FERRET_VERSION:-dev}
+        COMMIT: ${FERRET_COMMIT:-}

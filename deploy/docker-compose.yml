@@ -1,0 +1,46 @@
+# Ferret production stack. Pulls the image from GitHub Container Registry (ghcr.io/devpatf/ferret, built
+# by the release workflow) — this file and .env are all a host needs:
+#   ./setup.sh https://ferret.example.com ferret.example.com:2222   # writes .env with a fresh master key
+#   docker compose up -d
+#   docker compose logs ferret | grep -e setup -e "VERIFICATION KEY" -A3   # first start: setup URL + seal key
+# Build from source instead: docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+#
+# Put a TLS-terminating reverse proxy in front of the web port (FERRET_PUBLIC_URL must be that https URL)
+# and list its address in FERRET_TRUSTED_PROXIES. The SSH port is published directly.
+# More than one OIDC provider or other advanced settings: mount a ferret.yaml (see ferret.example.yaml) and
+# set FERRET_CONFIG=/etc/ferret/ferret.yaml.
+name: ferret
+
+services:
+  ferret:
+    image: ${FERRET_IMAGE:-ghcr.io/devpatf/ferret}:${FERRET_TAG:-latest}
+    restart: unless-stopped
+    command: ["server"]
+    env_file: # all FERRET_* settings (see .env.example); the keys below are fixed for the container
+      - path: .env
+        required: false
+    environment:
+      FERRET_LISTEN_SSH: ":2222"
+      FERRET_LISTEN_HTTP: ":8080"
+      FERRET_DATA_DIR: /var/lib/ferret
+      FERRET_PUBLIC_URL: ${FERRET_PUBLIC_URL:?set FERRET_PUBLIC_URL in .env}
+      FERRET_MASTER_KEY: ${FERRET_MASTER_KEY:?set FERRET_MASTER_KEY in .env}
+    ports:
+      - "${FERRET_SSH_BIND:-0.0.0.0}:${FERRET_SSH_PORT:-2222}:2222"
+      - "${FERRET_HTTP_BIND:-127.0.0.1}:${FERRET_HTTP_PORT:-8080}:8080"
+    volumes:
+      - ferret-data:/var/lib/ferret
+    healthcheck:
+      test: ["CMD", "/usr/bin/ferret", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    stop_grace_period: 30s # sessions are closed and a final audit checkpoint is written
+    read_only: true
+    tmpfs: ["/tmp"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+
+volumes:
+  ferret-data: # ferret.db, audit.db, seal.key, recordings – back it up (see docs)
