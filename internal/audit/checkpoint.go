@@ -75,18 +75,96 @@ func (l *Log) checkpointLocked(ctx context.Context, now time.Time, reason string
 	}
 	l.lastCP = &cpPos{seq: p.Seq, eventSeq: out.Seq, ts: ts}
 	if tsaState == "pending" {
-		l.bg.Add(1)
-		go l.fetchTSA(p.Seq, payload, tsaURL)
+		l.startTSA(p.Seq, payload, tsaURL)
 	}
 	return &Checkpoint{Seq: p.Seq, Hash: p.Hash, TS: ts, Epoch: p.Epoch, KeyID: p.KeyID, Signature: sig}, nil
 }
 
+// startTSA requests the timestamp for a pending checkpoint in the background. The request is
+// registered before the goroutine starts so that a sink never mistakes it for a stale state.
+func (l *Log) startTSA(seq int64, payload []byte, url string) {
+	l.tsaMu.Lock()
+	if l.tsaInFlight == nil {
+		l.tsaInFlight = map[int64]bool{}
+	}
+	l.tsaInFlight[seq] = true
+	l.tsaMu.Unlock()
+	l.bg.Add(1)
+	go l.fetchTSA(seq, payload, url)
+}
+
+// tsaRequested reports whether a timestamp request for seq is still running.
+func (l *Log) tsaRequested(seq int64) bool {
+	l.tsaMu.Lock()
+	defer l.tsaMu.Unlock()
+	return l.tsaInFlight[seq]
+}
+
+// failTSA gives up on the timestamp of a pending checkpoint (the checkpoint itself stays valid).
+func (l *Log) failTSA(ctx context.Context, seq int64, url string) error {
+	_, err := l.db.ExecContext(ctx, `UPDATE checkpoints SET tsa_state='failed', tsa_url=coalesce(tsa_url, ?) WHERE seq=? AND tsa_state='pending'`, url, seq)
+	return err
+}
+
+// recoverTSA handles checkpoints left in tsa_state 'pending' by a crash or a kill during the
+// request: they are requested again (or marked failed if no TSA is configured any more), so that
+// sinks waiting for the token do not stall forever.
+func (l *Log) recoverTSA(ctx context.Context) error {
+	rows, err := l.db.QueryContext(ctx, `SELECT seq, payload, coalesce(tsa_url,'') FROM checkpoints WHERE tsa_state='pending' ORDER BY seq`)
+	if err != nil {
+		return err
+	}
+	type pend struct {
+		seq          int64
+		payload, url string
+	}
+	var ps []pend
+	for rows.Next() {
+		var p pend
+		if err := rows.Scan(&p.seq, &p.payload, &p.url); err != nil {
+			rows.Close()
+			return err
+		}
+		ps = append(ps, p)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, p := range ps {
+		url := l.tsaURL // the TSA configured now (it may have been removed or replaced)
+		if url == "" {
+			l.log.Warn("RFC 3161 timestamp left pending without a TSA; marking it failed", "seq", p.seq)
+			if err := l.failTSA(ctx, p.seq, ""); err != nil {
+				return err
+			}
+			continue
+		}
+		l.log.Info("requesting RFC 3161 timestamp left pending", "seq", p.seq)
+		l.startTSA(p.seq, []byte(p.payload), url)
+	}
+	return nil
+}
+
 func (l *Log) fetchTSA(seq int64, payload []byte, url string) {
 	defer l.bg.Done()
+	defer func() {
+		l.tsaMu.Lock()
+		delete(l.tsaInFlight, seq)
+		l.tsaMu.Unlock()
+		l.sinkMu.RLock()
+		for _, w := range l.workers {
+			w.wake()
+		}
+		l.sinkMu.RUnlock()
+	}()
 	ctx, cancel := context.WithTimeout(l.bgCtx, l.tune.tsaTimeout)
 	defer cancel()
 	token, t, err := requestTimestamp(ctx, nil, url, payload)
 	db := context.Background()
+	if err != nil && l.bgCtx.Err() != nil {
+		return // shutting down: stays pending and is requested again at the next start
+	}
 	if err != nil {
 		l.log.Warn("RFC 3161 timestamp failed", "seq", seq, "err", err)
 		_, _ = l.db.ExecContext(db, `UPDATE checkpoints SET tsa_state='failed', tsa_url=? WHERE seq=? AND tsa_state='pending'`, url, seq)
@@ -95,12 +173,8 @@ func (l *Log) fetchTSA(seq int64, payload []byte, url string) {
 	if _, err := l.db.ExecContext(db, `UPDATE checkpoints SET tsa_state='done', tsa_url=?, tsa_time=?, tsa_token=? WHERE seq=? AND tsa_state='pending'`,
 		url, t.UTC().Format(timeFormat), base64.StdEncoding.EncodeToString(token), seq); err != nil {
 		l.log.Warn("store RFC 3161 timestamp", "seq", seq, "err", err)
+		_ = l.failTSA(db, seq, url)
 	}
-	l.sinkMu.RLock()
-	for _, w := range l.workers {
-		w.wake()
-	}
-	l.sinkMu.RUnlock()
 }
 
 // checkpointRecord is a full row of the checkpoints table.

@@ -246,7 +246,16 @@ func (s *s3Sink) deliver(ctx context.Context, batch []outEvent) error {
 				return fmt.Errorf("load checkpoint %d: %w", seq, err)
 			}
 			if c.TSAState == "pending" {
-				return errNotReady
+				if s.l.tsaRequested(seq) {
+					return fmt.Errorf("%w: waiting for the RFC 3161 timestamp of checkpoint %d", errNotReady, seq)
+				}
+				// Nobody is requesting it any more (e.g. the process was killed during the
+				// request and the TSA URL was removed since): deliver without a token.
+				if err := s.l.failTSA(ctx, seq, ""); err != nil {
+					return err
+				}
+				s.l.log.Warn("s3 sink: RFC 3161 timestamp stuck in pending; delivering the checkpoint without it", "seq", seq)
+				c.TSAState = "failed"
 			}
 			cps = append(cps, c)
 		case TKeyRotated:

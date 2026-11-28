@@ -167,6 +167,11 @@ optionally the TSA certificate chain (extended key usage timeStamping) against i
 checkpoint `ts` ≤ TSA time + 5 min, `ts` of event N ≤ TSA time + 5 min and `epoch` of event N ≤
 `epochAt(TSA time + 5 min)` (findings `tsa_invalid`, `tsa_anchor`).
 
+The request runs in the background (`tsa_state = pending`, timeout 15 s, then `done` or `failed`). A
+checkpoint left `pending` by a stop during the request is requested again at the next start (or marked
+`failed` if no TSA is configured any more). Sinks that wait for the token (S3) wait only while a request
+is actually running; the reason is shown as the sink's `last_error`.
+
 ## 6. External sinks
 
 Delivery is at-least-once and in order per sink (outbox with a cursor per sink, retry with exponential
@@ -229,7 +234,7 @@ Objects (`P` = prefix with a trailing `/`):
 | Object | Content |
 |---|---|
 | `P events/YYYY/MM/DD/HHMM/<first seq, 20 digits>-<last seq, 20 digits>.jsonl` | stored events of one segment window, one per line |
-| `P checkpoints/<seq, 20 digits>.json` | `{"format":"ferret-checkpoint-object/v1","checkpoint":<checkpoint record §7.2>,"public":"<base64 key>"}` (written after its TSA token, if any) |
+| `P checkpoints/<seq, 20 digits>.json` | `{"format":"ferret-checkpoint-object/v1","checkpoint":<checkpoint record §7.2>,"public":"<base64 key>"}` (written after its TSA request has finished, so it carries the token if there is one) |
 | `P keys/<key_id>.json` | key record (§7.2) |
 | `P heartbeat.json` | latest heartbeat (only with `heartbeat: true`, no retention) |
 
