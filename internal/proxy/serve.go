@@ -78,6 +78,11 @@ func (s *Session) Adopt(conn ssh.Conn, ch ssh.Channel, reqs <-chan *ssh.Request,
 	s.startUpstreamHandlers()
 	sc, err := s.newSessionChan(ch)
 	if err != nil {
+		go func() {
+			for r := range reqs {
+				reply(r, false)
+			}
+		}()
 		_, _ = ch.Stderr().Write([]byte("ferret: target refused the session: " + sanitizeLine(err.Error()) + "\r\n"))
 		_ = ch.Close()
 		s.finish("target refused session")
