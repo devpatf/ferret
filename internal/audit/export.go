@@ -396,6 +396,9 @@ func ExtractBundle(r io.Reader, dir string) error {
 	return nil
 }
 
+// ReadBundleManifest reads manifest.json of an extracted bundle.
+func ReadBundleManifest(dir string) (*BundleManifest, error) { return readBundleManifest(dir) }
+
 func readBundleManifest(dir string) (*BundleManifest, error) {
 	b, err := os.ReadFile(filepath.Join(dir, bundleManifest))
 	if err != nil {

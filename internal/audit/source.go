@@ -278,6 +278,18 @@ func OpenReadOnly(path string) (*sql.DB, error) {
 	return db, nil
 }
 
+// SeqRange returns the lowest and highest event seq of an audit.db (read-only; 0, 0 if empty).
+func SeqRange(ctx context.Context, path string) (first, last int64, err error) {
+	db, err := OpenReadOnly(path)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer db.Close()
+	var a, b sql.NullInt64
+	err = db.QueryRowContext(ctx, `SELECT min(seq), max(seq) FROM events`).Scan(&a, &b)
+	return a.Int64, b.Int64, err
+}
+
 // VerifyDB verifies an audit.db file offline (read-only).
 func VerifyDB(ctx context.Context, path string, opts VerifyOptions) (*Report, error) {
 	db, err := OpenReadOnly(path)

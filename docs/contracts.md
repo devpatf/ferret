@@ -155,7 +155,10 @@ func ExportDB(ctx context.Context, dbPath string, o ExportOptions, w io.Writer) 
 func VerifyDB(ctx context.Context, path string, o VerifyOptions) (*Report, error)       // offline
 func VerifyBundleDir(ctx context.Context, dir string, o VerifyOptions) (*Report, *BundleManifest, error)
 func ExtractBundle(r io.Reader, dir string) error
-func FetchS3(ctx context.Context, loc S3Location, latest int) ([]ExternalCheckpoint, int64, error) // --against
+func FetchS3(ctx context.Context, loc S3Location, o FetchOptions) (*ExternalCopy, error) // --against: all versions, oldest used
+func (c *ExternalCopy) Apply(o *VerifyOptions)                    // checkpoints, events, findings of the copy
+func SeqRange(ctx context.Context, path string) (first, last int64, err error)
+func ReadBundleManifest(dir string) (*BundleManifest, error)
 ```
 
 Event semantics: the writer always assigns `ts` (its own clock, monotonic within the chain); a non-zero

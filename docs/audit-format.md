@@ -206,9 +206,10 @@ after every batch.
 
 ### 6.4 `s3` – S3-compatible storage with Object Lock
 
-Works with any S3-compatible store that implements Object Lock (AWS, MinIO, RustFS, Ceph RGW, B2).
-Only standard calls are used (GetObjectLockConfiguration, PutObject with retention, ListObjectsV2,
-GetObject), path-style addressing. Options: `endpoint` (host:port or URL), `region` (default
+Works with any S3-compatible store that implements versioning and Object Lock (AWS, MinIO, RustFS,
+Ceph RGW, B2). Only standard calls are used (GetObjectLockConfiguration, GetBucketVersioning, PutObject
+with retention and `If-None-Match: *`, ListObjectVersions, GetObject with `versionId`), path-style
+addressing. The required bucket setup and credentials are described in `docs/worm-s3.md`. Options: `endpoint` (host:port or URL), `region` (default
 `us-east-1`), `bucket`, `prefix`, `access_key`, `secret_key` (secret), `insecure` (plain http), `mode`
 (`COMPLIANCE` default, or `GOVERNANCE`), `retention_days` (default 365), `segment_seconds` (default 60),
 `heartbeat` (default false). When the sink is configured Ferret checks that Object Lock is `Enabled` on
@@ -224,10 +225,31 @@ Objects (`P` = prefix with a trailing `/`):
 | `P keys/<key_id>.json` | key record (§7.2) |
 | `P heartbeat.json` | latest heartbeat (only with `heartbeat: true`, no retention) |
 
-`ferret audit verify --against s3://bucket/prefix` lists `checkpoints/`, verifies their signatures with the
-known keys, compares their hashes with the local chain and finds the highest event seq in `events/`. A WORM
-checkpoint or segment beyond the local chain end means the tail was truncated (finding `truncated`); a
-different hash at the same seq means history was rewritten (`external_mismatch`).
+Every object except `heartbeat.json` is written **once**: before the PUT the sink reads the key; an
+identical object (redelivery) is a no-op, a different one is never overwritten (the delivery fails with
+an error). The PUT carries `If-None-Match: *`; a store that answers it with `501 NotImplemented` is
+written without it (the sink detail `conditional_put` shows `false`). A segment object always holds the
+events `first … last` of its name; a redelivery after a crash may produce overlapping segments with other
+names, which must hold identical events.
+
+`ferret audit verify --against s3://bucket/prefix`:
+
+1. Checks that bucket versioning and Object Lock are enabled (`external_unprotected`; a GOVERNANCE default
+   retention is a warning). If the read credentials may not query this, a note says so.
+2. Lists **all object versions** under the prefix. Object Lock protects versions, not keys: a PUT to an
+   existing key adds a new current version, a DELETE without version id adds a delete marker. Per key the
+   **oldest** version is used. A key with a delete marker, or with further versions whose content (ETag,
+   size) differs from the oldest one, is an `external_mismatch` error that names the key; further
+   identical versions are a warning (redelivery by a store without conditional writes). Objects without
+   version id mean the bucket is not versioned (`external_unprotected`).
+3. Reads the checkpoints (all, or the newest N with `--against-latest N`) and verifies them like local
+   checkpoints (§8 step 2; the key must be known locally and trusted). A different hash at the same seq
+   means history was rewritten (`external_mismatch`).
+4. Downloads the segments that overlap the verified range (with `--against-latest N`: from the oldest
+   selected checkpoint on) and compares **every stored event byte for byte** with the local event of the
+   same seq (`external_mismatch`). A segment whose content does not match its name, or two segments with
+   different events for the same seq, are `external_mismatch` errors of the copy.
+5. A WORM checkpoint or segment beyond the local chain end means the tail was truncated (`truncated`).
 
 ## 7. Export bundle (`ferret-audit-bundle/v1`)
 
@@ -275,7 +297,7 @@ Finding codes (`ferret audit verify --json`): `seq_gap`, `seq_order`, `seq_misma
 `hash_mismatch`, `prev_mismatch`, `malformed`, `seal_invalid`, `seal_key_mismatch`, `epoch_regression`,
 `epoch_ahead`, `start_unanchored`, `checkpoint_signature`, `checkpoint_mismatch`, `checkpoint_missing`,
 `checkpoint_orphan`, `checkpoint_beyond_head`, `key_invalid`, `key_unendorsed`, `key_untrusted`,
-`key_unknown`, `tsa_invalid`, `tsa_anchor`, `truncated`, `external_mismatch`, `uncovered_tail` (warning:
+`key_unknown`, `tsa_invalid`, `tsa_anchor`, `truncated`, `external_mismatch`, `external_unprotected`, `uncovered_tail` (warning:
 newest events not yet covered by a checkpoint). Each finding has `severity` (`error`/`warning`), `seq` and a
 message. The result is OK if there is no error.
 

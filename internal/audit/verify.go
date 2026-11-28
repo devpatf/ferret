@@ -3,6 +3,7 @@ package audit
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -14,32 +15,33 @@ import (
 
 // Finding codes reported by verification (docs/audit-format.md §8).
 const (
-	FindSeqGap             = "seq_gap"
-	FindSeqOrder           = "seq_order"
-	FindSeqMismatch        = "seq_mismatch"
-	FindHashMismatch       = "hash_mismatch"
-	FindPrevMismatch       = "prev_mismatch"
-	FindMalformed          = "malformed"
-	FindSealInvalid        = "seal_invalid"
-	FindSealKeyMismatch    = "seal_key_mismatch"
-	FindEpochRegression    = "epoch_regression"
-	FindEpochAhead         = "epoch_ahead"
-	FindStartUnanchored    = "start_unanchored"
-	FindCheckpointSig      = "checkpoint_signature"
-	FindCheckpointMismatch = "checkpoint_mismatch"
-	FindCheckpointMissing  = "checkpoint_missing"
-	FindCheckpointOrphan   = "checkpoint_orphan"
-	FindCheckpointBeyond   = "checkpoint_beyond_head"
-	FindKeyInvalid         = "key_invalid"
-	FindKeyUnendorsed      = "key_unendorsed"
-	FindKeyUntrusted       = "key_untrusted"
-	FindKeyUnknown         = "key_unknown"
-	FindTSAInvalid         = "tsa_invalid"
-	FindTSAAnchor          = "tsa_anchor"
-	FindTruncated          = "truncated"
-	FindExternalMismatch   = "external_mismatch"
-	FindRecording          = "recording"
-	FindNoCheckpoint       = "uncovered_tail"
+	FindSeqGap              = "seq_gap"
+	FindSeqOrder            = "seq_order"
+	FindSeqMismatch         = "seq_mismatch"
+	FindHashMismatch        = "hash_mismatch"
+	FindPrevMismatch        = "prev_mismatch"
+	FindMalformed           = "malformed"
+	FindSealInvalid         = "seal_invalid"
+	FindSealKeyMismatch     = "seal_key_mismatch"
+	FindEpochRegression     = "epoch_regression"
+	FindEpochAhead          = "epoch_ahead"
+	FindStartUnanchored     = "start_unanchored"
+	FindCheckpointSig       = "checkpoint_signature"
+	FindCheckpointMismatch  = "checkpoint_mismatch"
+	FindCheckpointMissing   = "checkpoint_missing"
+	FindCheckpointOrphan    = "checkpoint_orphan"
+	FindCheckpointBeyond    = "checkpoint_beyond_head"
+	FindKeyInvalid          = "key_invalid"
+	FindKeyUnendorsed       = "key_unendorsed"
+	FindKeyUntrusted        = "key_untrusted"
+	FindKeyUnknown          = "key_unknown"
+	FindTSAInvalid          = "tsa_invalid"
+	FindTSAAnchor           = "tsa_anchor"
+	FindTruncated           = "truncated"
+	FindExternalMismatch    = "external_mismatch"
+	FindExternalUnprotected = "external_unprotected"
+	FindRecording           = "recording"
+	FindNoCheckpoint        = "uncovered_tail"
 )
 
 // Finding severities.
@@ -80,6 +82,7 @@ type Report struct {
 	SealsVerified       int64              `json:"seals_verified"`
 	SealChecked         bool               `json:"seal_checked"`
 	ExternalCheckpoints int                `json:"external_checkpoints"`
+	ExternalEvents      int64              `json:"external_events"`
 	Keys                []KeyInfo          `json:"keys"`
 	Findings            []Finding          `json:"findings"`
 	Notes               []string           `json:"notes,omitempty"`
@@ -151,6 +154,15 @@ type VerifyOptions struct {
 	External []ExternalCheckpoint
 	// ExternalMaxSeq is the highest event seq known to exist externally (0 = unknown).
 	ExternalMaxSeq int64
+	// ExternalMinSeq is the lowest event seq known to exist externally (0 = unknown).
+	ExternalMinSeq int64
+	// ExternalEvents are stored events read from an external copy (WORM segments); every one
+	// that overlaps the verified range must be byte-identical to the local event.
+	ExternalEvents map[int64]ExternalEvent
+	// ExternalFindings are problems found in the external copy itself (ExternalCopy.Findings).
+	ExternalFindings []Finding
+	// ExternalNotes are added to the report's notes.
+	ExternalNotes []string
 	// CollectRecordings fills Report.Recordings from recording.sealed events.
 	CollectRecordings bool
 	// MaxFindings limits the number of reported findings (default 200).
@@ -403,6 +415,10 @@ func verifyChain(ctx context.Context, src chainSource, opts VerifyOptions) (*Rep
 	}
 	sort.Slice(ext, func(i, j int) bool { return ext[i].Seq < ext[j].Seq })
 	rep.ExternalCheckpoints = len(ext)
+	for _, f := range opts.ExternalFindings {
+		rep.add(f.Severity, f.Code, f.Seq, "%s", f.Message)
+	}
+	rep.Notes = append(rep.Notes, opts.ExternalNotes...)
 	extIdx := 0
 
 	expected := after + 1
@@ -553,6 +569,12 @@ func verifyChain(ctx context.Context, src chainSource, opts VerifyOptions) (*Rep
 				rep.add(FindingError, FindExternalMismatch, ev.Seq, "differs from the external checkpoint in %s (rewritten history)", x.Source)
 			}
 		}
+		if x, ok := opts.ExternalEvents[ev.Seq]; ok {
+			rep.ExternalEvents++
+			if sha256.Sum256(re.body) != x.Digest {
+				rep.add(FindingError, FindExternalMismatch, ev.Seq, "differs from the event in the WORM segment %s (rewritten history)", x.Object)
+			}
+		}
 		// Events with cross references.
 		switch ev.Type {
 		case TAuditCheckpoint:
@@ -611,7 +633,7 @@ func verifyChain(ctx context.Context, src chainSource, opts VerifyOptions) (*Rep
 	if rep.LastSeq > lastCovered && rep.Events > 0 && !(rep.LastSeq == lastCovered+1 && lastType == TAuditCheckpoint) {
 		rep.add(FindingWarning, FindNoCheckpoint, rep.LastSeq, "events %d–%d are not yet covered by a signed checkpoint", lastCovered+1, rep.LastSeq)
 	}
-	if len(opts.External) == 0 && opts.ExternalMaxSeq == 0 {
+	if len(opts.External) == 0 && opts.ExternalMaxSeq == 0 && len(opts.ExternalEvents) == 0 {
 		rep.Notes = append(rep.Notes, "tail truncation cannot be detected from a local copy alone; compare with --against")
 	}
 	if rep.suppressed > 0 {

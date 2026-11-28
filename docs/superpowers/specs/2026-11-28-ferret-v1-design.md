@@ -288,7 +288,7 @@ recording:
 | Admin über UI/API | eigene Spuren löschen, Retention verkürzen, Senke abschalten | Es gibt keine API zum Ändern oder Löschen. Integritätsrelevante Einstellungen erzeugen Ereignisse hoher Schwere und Benachrichtigungen, optional mit Vier-Augen-Pflicht (§9.7) |
 | Jemand mit Dateizugriff auf `audit.db` | Ereignis ändern, löschen, umsortieren | Die Hash-Kette bricht, die Hintergrundverifikation meldet es |
 | Root auf dem Bastion (zum Zeitpunkt T kompromittiert) | Vergangenheit vor T umschreiben und die Kette neu berechnen | **Forward-Secure Sealing:** Schlüssel vor T sind gelöscht, alte Siegel lassen sich nicht fälschen. Zusätzlich liegen **externe Checkpoints** und Senken außerhalb seiner Reichweite |
-| Root auf dem Bastion | das Ende der Kette abschneiden (Tail-Truncation) | Lässt sich lokal grundsätzlich nicht erkennen. Erkannt wird es nur über externe Senken und Checkpoints. Darum ist die Spiegelung **sofort** und nicht nur täglich |
+| Root auf dem Bastion | das Ende der Kette abschneiden (Tail-Truncation), die WORM-Kopie überschreiben oder verstecken | Lässt sich lokal grundsätzlich nicht erkennen. Erkannt wird es nur über externe Senken und Checkpoints. Darum ist die Spiegelung **sofort** und nicht nur täglich. Root kennt die S3-Zugangsdaten (Master-Key): Object Lock schützt nur Versionen, ein PUT auf denselben Key oder ein Delete-Marker verdeckt das Original. Ferret schreibt jedes Objekt genau einmal (`If-None-Match: *`), `verify --against` liest **alle Versionen**, nimmt je Key die älteste, meldet Überschreiben und Delete-Marker und vergleicht jedes Ereignis der Segmente byte-genau mit der lokalen Kette. Voraussetzung: Bucket mit Versionierung und Object Lock COMPLIANCE, Bastion-Zugangsdaten ohne Lösch- und Bypass-Rechte (`docs/worm-s3.md`) |
 | Root auf dem Bastion | ab T Ereignisse unterdrücken | Lässt sich nicht verhindern. Die Lücke wird aber sichtbar: Senken-Heartbeats (§9.5) bleiben aus, das löst einen externen Alarm aus |
 
 Ziel ist **Manipulationsevidenz**, nicht Unveränderbarkeit. Wer die Maschine besitzt, kann Bytes ändern. Er kann es
@@ -349,7 +349,9 @@ Die Idee stammt von `systemd-journald` FSS, umgesetzt mit einer einfachen Schlü
 - Optional holt Ferret für jeden Checkpoint einen **RFC-3161-Zeitstempel** bei einer konfigurierten TSA. Das belegt
   unabhängig von der Uhr des Bastions, dass dieser Kettenstand zu diesem Zeitpunkt existierte.
 - Checkpoints gehen an alle Senken. Bei S3 mit Object Lock entsteht so eine WORM-Kette von Kettenköpfen, die der
-  Bastion selbst nicht mehr ändern kann.
+  Bastion selbst nicht mehr ändern kann – sofern Bucket und Zugangsdaten wie in `docs/worm-s3.md` eingerichtet sind
+  (Versionierung, COMPLIANCE, keine Lösch- und Bypass-Rechte). Überschriebene oder per Delete-Marker versteckte
+  Objekte erkennt `verify --against` an den Objektversionen.
 - Wird der Signing-Key rotiert, ist das ein Ereignis. Der neue öffentliche Schlüssel wird vom alten signiert.
 
 ### 9.5 Externe Senken

@@ -197,36 +197,45 @@ func runVerify(cmd *cobra.Command, input string, f *verifyFlags) error {
 		}
 		opts.TSARoots = pool
 	}
+	var loc *audit.S3Location
 	if f.against != "" {
 		u, err := url.Parse(f.against)
 		if err != nil || u.Scheme != "s3" || u.Host == "" {
 			return errors.New("--against must be s3://bucket/prefix")
 		}
-		loc := f.s3
-		loc.Bucket, loc.Prefix = u.Host, strings.TrimPrefix(u.Path, "/")
-		if loc.Endpoint == "" {
-			loc.Endpoint = firstEnv("FERRET_S3_ENDPOINT")
+		l := f.s3
+		l.Bucket, l.Prefix = u.Host, strings.TrimPrefix(u.Path, "/")
+		if l.Endpoint == "" {
+			l.Endpoint = firstEnv("FERRET_S3_ENDPOINT")
 		}
-		if loc.Region == "" {
-			loc.Region = firstEnv("FERRET_S3_REGION", "AWS_REGION")
+		if l.Region == "" {
+			l.Region = firstEnv("FERRET_S3_REGION", "AWS_REGION")
 		}
-		if loc.AccessKey == "" {
-			loc.AccessKey = firstEnv("FERRET_S3_ACCESS_KEY", "AWS_ACCESS_KEY_ID")
+		if l.AccessKey == "" {
+			l.AccessKey = firstEnv("FERRET_S3_ACCESS_KEY", "AWS_ACCESS_KEY_ID")
 		}
-		if loc.SecretKey == "" {
-			loc.SecretKey = firstEnv("FERRET_S3_SECRET_KEY", "AWS_SECRET_ACCESS_KEY")
+		if l.SecretKey == "" {
+			l.SecretKey = firstEnv("FERRET_S3_SECRET_KEY", "AWS_SECRET_ACCESS_KEY")
 		}
-		if !loc.Insecure && firstEnv("FERRET_S3_INSECURE") == "1" {
-			loc.Insecure = true
+		if !l.Insecure && firstEnv("FERRET_S3_INSECURE") == "1" {
+			l.Insecure = true
 		}
-		if loc.Endpoint == "" {
-			loc.Endpoint = "s3.amazonaws.com"
+		if l.Endpoint == "" {
+			l.Endpoint = "s3.amazonaws.com"
 		}
-		ext, maxSeq, err := audit.FetchS3(ctx, loc, f.latest)
+		loc = &l
+	}
+	// fetch reads the WORM copy, limited to the segments that can overlap the input.
+	fetch := func(from, to int64) error {
+		if loc == nil {
+			return nil
+		}
+		c, err := audit.FetchS3(ctx, *loc, audit.FetchOptions{Latest: f.latest, FromSeq: from, ToSeq: to})
 		if err != nil {
 			return fmt.Errorf("--against: %w", err)
 		}
-		opts.External, opts.ExternalMaxSeq = ext, maxSeq
+		c.Apply(&opts)
+		return nil
 	}
 
 	isDB, err := isSQLite(input)
@@ -237,6 +246,13 @@ func runVerify(cmd *cobra.Command, input string, f *verifyFlags) error {
 	var recChecks []string
 	var recErrs []string
 	if isDB {
+		first, _, err := audit.SeqRange(ctx, input)
+		if err != nil {
+			return err
+		}
+		if err := fetch(max(first-1, 0), 0); err != nil {
+			return err
+		}
 		rep, err = audit.VerifyDB(ctx, input, opts)
 		if err != nil {
 			return err
@@ -256,7 +272,13 @@ func runVerify(cmd *cobra.Command, input string, f *verifyFlags) error {
 		if err != nil {
 			return err
 		}
-		var m *audit.BundleManifest
+		m, err := audit.ReadBundleManifest(dir)
+		if err != nil {
+			return err
+		}
+		if err := fetch(max(m.FirstSeq-1, 0), m.LastSeq+1); err != nil {
+			return err
+		}
 		rep, m, err = audit.VerifyBundleDir(ctx, dir, opts)
 		if err != nil {
 			return err
@@ -355,8 +377,8 @@ func printReport(w io.Writer, input string, r *audit.Report, recOK, recFailed []
 	if r.SealChecked {
 		fmt.Fprintf(w, "  seals       %d verified\n", r.SealsVerified)
 	}
-	if r.ExternalCheckpoints > 0 {
-		fmt.Fprintf(w, "  external    %d WORM checkpoints compared\n", r.ExternalCheckpoints)
+	if r.ExternalCheckpoints > 0 || r.ExternalEvents > 0 {
+		fmt.Fprintf(w, "  external    %d WORM checkpoints and %d WORM events compared\n", r.ExternalCheckpoints, r.ExternalEvents)
 	}
 	for _, k := range r.Keys {
 		state := "trusted"
