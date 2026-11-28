@@ -13,11 +13,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/devpatf/ferret/internal/ids"
@@ -90,10 +93,11 @@ type Notifier struct {
 	sem chan struct{}
 }
 
-// New creates a Notifier. client may be nil (a client with a 10 s timeout is used).
+// New creates a Notifier. client may be nil: then a client with a 10 s timeout is used that refuses
+// to connect to link-local and cloud metadata addresses (see DeniedAddr).
 func New(settings SettingsStore, box *secrets.Box, client *http.Client, logger *slog.Logger) *Notifier {
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = SafeClient(10 * time.Second)
 	}
 	if logger == nil {
 		logger = slog.Default()
@@ -266,10 +270,65 @@ func do(c *http.Client, req *http.Request) error {
 
 func checkURL(raw string) error {
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
 		return fmt.Errorf("invalid notification url")
 	}
+	if ip, err := netip.ParseAddr(strings.Trim(u.Hostname(), "[]")); err == nil && DeniedAddr(ip) {
+		return fmt.Errorf("notification url points to a link-local or metadata address")
+	}
 	return nil
+}
+
+// deniedPrefixes are never contacted by notifications (SSRF): link-local ranges (incl. the cloud
+// metadata service 169.254.169.254) and well-known metadata/platform endpoints. Private and loopback
+// ranges stay allowed – homelab receivers (ntfy, chat bridges) live there.
+var deniedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("100.100.100.200/32"), // Alibaba Cloud metadata
+	netip.MustParsePrefix("168.63.129.16/32"),   // Azure platform (wireserver)
+	netip.MustParsePrefix("fe80::/10"),
+	netip.MustParsePrefix("fd00:ec2::254/128"), // AWS metadata (IPv6)
+	netip.MustParsePrefix("255.255.255.255/32"),
+}
+
+// DeniedAddr reports whether notifications must not connect to ip.
+func DeniedAddr(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	if ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+		return true
+	}
+	for _, p := range deniedPrefixes {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// SafeClient returns an HTTP client whose dialer refuses denied addresses after DNS resolution (so
+// neither DNS rebinding nor redirects reach them).
+func SafeClient(timeout time.Duration) *http.Client {
+	d := &net.Dialer{Timeout: 5 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return err
+		}
+		ip, err := netip.ParseAddr(host)
+		if err != nil || DeniedAddr(ip) {
+			return fmt.Errorf("notify: connection to %s refused (link-local or metadata address)", host)
+		}
+		return nil
+	}}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = nil // a proxy would connect on our behalf and bypass the check
+	tr.DialContext = d.DialContext
+	return &http.Client{Timeout: timeout, Transport: tr, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 {
+			return errors.New("notify: too many redirects")
+		}
+		return nil
+	}}
 }
 
 // ValidateURL is used by the settings API.

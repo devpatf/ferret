@@ -458,7 +458,7 @@ The SPA is served for every other `GET` path (history routing). Web routes: `/lo
 | `retention.audit_days` | int | 365 | yes (shortening) |
 | `audit.sinks` | SinkConfig[] | [] | yes (removing/disabling/marking not required; changing `kind` or `options` – destination, credentials – of an enabled or required sink) |
 | `audit.tsa_url` | string | "" | yes (removing or changing a configured URL) |
-| `notify.webhooks` | `[{id,url,secret_enc,events[]}]` | [] | yes (removing a webhook or changing its URL) |
+| `notify.webhooks` | `[{id,url,secret_enc,events[]}]` (URLs to link-local/metadata addresses such as 169.254.0.0/16, fe80::/10, fd00:ec2::254 are rejected, also after DNS resolution; private and loopback ranges are allowed) | [] | yes (removing a webhook or changing its URL) |
 | `notify.ntfy` | `{url, topic, token_enc}` | null | yes (removing it or changing URL/topic) |
 | `ssh.banner` | string | config | no |
 
