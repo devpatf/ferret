@@ -1,0 +1,50 @@
+.toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+.toolbar input { width: 280px; max-width: 100%; }
+.nameCell { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.nameCell b { font: 600 13.5px/1.2 var(--mono); }
+.nameCell small { display: block; color: var(--fg-subtle); font-size: 12px; }
+.form { display: grid; gap: 14px; }
+.grid2 { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 12px; }
+.grid3 { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 12px; }
+.section { display: grid; gap: 10px; }
+.sectionTitle { display: flex; align-items: center; gap: 8px; }
+.checks { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.memberList { display: grid; gap: 4px; max-height: 320px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
+.chipInput { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-height: 36px; padding: 4px 6px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); }
+.chipInput:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 22%, transparent); }
+.chipInput input { border: 0; outline: 0; background: transparent; flex: 1; min-width: 120px; height: 26px; font: 400 13px var(--mono); color: var(--fg); }
+.chipX { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 4px 0 8px; border-radius: 4px; background: var(--surface-2); border: 1px solid var(--line); font: 400 12px/1 var(--mono); }
+.chipX button { border: 0; background: transparent; color: var(--fg-subtle); cursor: pointer; padding: 0 2px; display: grid; place-items: center; }
+.chipX button:hover { color: var(--err); }
+.chipX :global(.ic) { width: 12px; height: 12px; }
+
+/* policies */
+.polGrid { display: grid; grid-template-columns: minmax(0, .95fr) minmax(0, 1.05fr); gap: 16px; align-items: start; }
+.rules { display: grid; gap: 10px; }
+.rule { padding: 14px 16px; display: grid; gap: 10px; transition: border-color .2s var(--ease), box-shadow .2s var(--ease); }
+.rule.hl { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 14%, transparent); }
+.rule.off { opacity: .6; }
+.rh { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.rh code { font-weight: 500; font-size: 13.5px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.prio { font: 500 11.5px/1 var(--mono); color: var(--fg-subtle); }
+.sent { font-size: 13.5px; line-height: 1.9; color: var(--fg-muted); }
+.sent :global(.tag) { vertical-align: 1px; }
+.sim { position: sticky; top: calc(var(--topbar-h) + 16px); }
+.simB { display: grid; gap: 16px; }
+.simForm { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 12px; align-items: end; }
+.presets { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.fchip { height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg-muted); font: 500 12px/1 var(--sans); cursor: pointer; }
+.fchip:hover { color: var(--fg); border-color: var(--fg-subtle); }
+.perm { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.editorSection { display: grid; gap: 12px; padding-top: 14px; border-top: 1px solid var(--line); }
+.editorSection:first-child { border-top: 0; padding-top: 0; }
+.editorSection h3 { font: 600 13.5px/1.2 var(--sans); }
+
+/* idp */
+.idpCard { display: grid; gap: 16px; }
+.previewGrid { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 16px; align-items: start; }
+.matched { color: var(--ok); } .unmatched { color: var(--fg-subtle); }
+
+@media (max-width: 1180px) { .polGrid { grid-template-columns: minmax(0,1fr); } .sim { position: static; } }
+@media (max-width: 900px) { .previewGrid { grid-template-columns: minmax(0,1fr); } }
+@media (max-width: 640px) { .grid2, .grid3, .simForm { grid-template-columns: minmax(0,1fr); } }

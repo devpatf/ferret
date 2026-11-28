@@ -1,0 +1,36 @@
+import type { MessageModule } from "../../i18n";
+const m: MessageModule = {
+  en: {
+    "cli.title": "Authorize the Ferret CLI",
+    "cli.heading": "Sign in the Ferret CLI?",
+    "cli.body": "A ferret login on this computer asks for a certificate in your name. Allow it only if you just ran the command yourself.",
+    "cli.callback": "Returns to",
+    "cli.grants": "Grants",
+    "cli.grantsVal": "an SSH user certificate and a CLI token (8 h)",
+    "cli.allow": "Allow and return to the terminal",
+    "cli.deny": "Not me, cancel",
+    "cli.invalid": "This link is incomplete. Run ferret login again.",
+    "cli.doneTitle": "Done",
+    "cli.doneBody": "You can close this tab and go back to your terminal.",
+    "cli.deniedTitle": "Cancelled",
+    "cli.deniedBody": "Nothing was issued. You can close this tab.",
+    "cli.foot": "The CLI creates its key pair locally; only the public key is certified.",
+  },
+  de: {
+    "cli.title": "Ferret-CLI autorisieren",
+    "cli.heading": "Ferret-CLI anmelden?",
+    "cli.body": "Ein ferret login auf diesem Rechner bittet um ein Zertifikat in Ihrem Namen. Erlauben Sie es nur, wenn Sie den Befehl gerade selbst ausgeführt haben.",
+    "cli.callback": "Kehrt zurück zu",
+    "cli.grants": "Erteilt",
+    "cli.grantsVal": "ein SSH-User-Zertifikat und ein CLI-Token (8 h)",
+    "cli.allow": "Erlauben und zum Terminal zurückkehren",
+    "cli.deny": "Das war ich nicht, abbrechen",
+    "cli.invalid": "Dieser Link ist unvollständig. Führen Sie ferret login erneut aus.",
+    "cli.doneTitle": "Fertig",
+    "cli.doneBody": "Sie können diesen Tab schließen und zum Terminal zurückkehren.",
+    "cli.deniedTitle": "Abgebrochen",
+    "cli.deniedBody": "Es wurde nichts ausgestellt. Sie können diesen Tab schließen.",
+    "cli.foot": "Die CLI erzeugt ihr Schlüsselpaar lokal; nur der öffentliche Schlüssel wird zertifiziert.",
+  },
+};
+export default m;

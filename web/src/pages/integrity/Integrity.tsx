@@ -193,7 +193,7 @@ export default function Integrity() {
               <Badge icon="clock">{t("integrity.notRun")}</Badge>
             )}
           </span>
-          <small>{lv ? t("integrity.lastPass", { time: hms(lv.at), from: fseq(lv.from), to: fseq(lv.to), kind: lv.full ? t("integrity.full") : t("integrity.tail") }) : t("integrity.noPass")}</small>
+          <small>{lv ? t("integrity.lastPass", { time: hms(lv.at), from: fseq(lv.from), to: fseq(lv.to), kind: lv.full ? t("integrity.fullLower") : t("integrity.tailLower") }) : t("integrity.noPass")}</small>
         </Card>
       </div>
       <SectionHeader title={t("integrity.chain")} sub={t("integrity.chainSub", { n: Math.max(0, cells.length - 1) })} />

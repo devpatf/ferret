@@ -49,7 +49,7 @@
 .alarm span { color: var(--fg); font-weight: 400; }
 .alarm a { margin-left: auto; font-weight: 600; color: var(--err); }
 .page { padding-block: 26px 64px; padding-left: max(var(--gutter), env(safe-area-inset-left, 0px)); padding-right: max(var(--gutter), env(safe-area-inset-right, 0px)); width: 100%; max-width: 1360px; animation: rise .28s var(--ease); }
-.menubtn { display: none; }
+.menubtn { display: none !important; }
 .scrim { position: fixed; inset: 0; background: var(--scrim); z-index: 29; animation: fade .2s var(--ease); }
 .skip { position: absolute; left: 12px; top: -48px; z-index: 100; padding: 8px 12px; border-radius: 6px; background: var(--accent); color: var(--accent-fg); }
 .skip:focus { top: 12px; }
@@ -58,7 +58,7 @@
   .app { grid-template-columns: minmax(0,1fr); }
   .side { position: fixed; left: 0; top: 0; bottom: 0; width: 264px; transform: translateX(-102%); transition: transform .26s var(--ease); box-shadow: var(--shadow); padding-top: calc(16px + env(safe-area-inset-top, 0px)); visibility: hidden; }
   .side.open { transform: none; visibility: visible; }
-  .menubtn { display: inline-flex; }
+  .menubtn { display: inline-flex !important; }
   .search { width: 34px; padding: 0; justify-content: center; }
   .search span, .search kbd { display: none; }
 }
