@@ -1,0 +1,21 @@
+listen:
+  ssh: ":2222"
+  http: ":8080"
+public_url: http://${HUB_IP}:8443
+ssh_public_host: ${HUB_IP}:2222
+data_dir: /var/lib/ferret
+master_key_file: /run/secrets/ferret_master_key
+jump_suffix: .ferret
+dev: true
+oidc:
+  - id: dex
+    name: Dex (lab)
+    issuer: http://${HUB_IP}:5556/dex
+    client_id: ferret
+    client_secret_file: /run/secrets/oidc_dex
+    groups_claim: groups
+    role_map:
+      authors: auditor
+log:
+  level: debug
+  format: json

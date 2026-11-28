@@ -1,0 +1,23 @@
+# Edge host of the e2e lab: two OpenSSH targets reachable from the hub over the overlay network.
+# Rendered by up.sh; ${EDGE_IP} is the edge host's overlay address.
+name: ferret-lab
+services:
+  target01:
+    image: ferret-target:lab
+    restart: unless-stopped
+    environment:
+      FERRET_TARGET_CA: ${FERRET_TARGET_CA}
+    ports: ["${EDGE_IP}:2201:22"]
+    volumes: ["target01-keys:/etc/ssh/keys"]
+    mem_limit: 128m
+  target02:
+    image: ferret-target:lab
+    restart: unless-stopped
+    environment:
+      FERRET_TARGET_CA: ${FERRET_TARGET_CA}
+    ports: ["${EDGE_IP}:2202:22"]
+    volumes: ["target02-keys:/etc/ssh/keys"]
+    mem_limit: 128m
+volumes:
+  target01-keys: {}
+  target02-keys: {}

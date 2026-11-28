@@ -18,3 +18,5 @@ master_key*
 .idea/
 .vscode/
 *.swp
+/test/e2e/lab/.lab/
+/dist/

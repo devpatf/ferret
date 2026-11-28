@@ -1,0 +1,27 @@
+issuer: http://${HUB_IP}:5556/dex
+storage:
+  type: memory
+web:
+  http: 0.0.0.0:5556
+oauth2:
+  skipApprovalScreen: true
+  responseTypes: ["code"]
+staticClients:
+  - id: ferret
+    name: Ferret Lab
+    secret: ${OIDC_SECRET}
+    redirectURIs: ["http://${HUB_IP}:8443/auth/oidc/dex/callback"]
+enablePasswordDB: true
+staticPasswords:
+  - email: alice@example.com
+    username: alice
+    userID: 4f1e8d1c-0a51-4c5e-9d0a-alice0000001
+    hash: "${ALICE_HASH}"
+  - email: bob@example.com
+    username: bob
+    userID: 4f1e8d1c-0a51-4c5e-9d0a-bob000000002
+    hash: "${BOB_HASH}"
+connectors:
+  - type: mockCallback   # returns a fixed user with groups ["authors"] – exercises group mapping
+    id: mock
+    name: Mock IdP (groups)

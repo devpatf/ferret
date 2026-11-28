@@ -1,0 +1,26 @@
+# Ferret bootstrap configuration. Everything else (targets, users, policies, sinks …) lives in the
+# database and is managed via the web UI, the API or `ferret apply`.
+listen:
+  ssh: ":2222"
+  http: ":8080"
+  proxy_protocol: false
+  trusted_proxies: ["192.0.2.10/32"]   # reverse proxy in front of the web UI
+public_url: https://ferret.example.com
+# ssh_public_host: ferret.example.com:2222
+data_dir: /var/lib/ferret
+master_key_file: /run/secrets/ferret_master_key   # create with: ferret admin init
+jump_suffix: .ferret
+egress_ips: ["198.51.100.20"]   # source-address in target certificates (optional)
+oidc:
+  - id: corp
+    name: Example SSO
+    issuer: https://idp.example.com
+    client_id: ferret
+    client_secret_file: /run/secrets/oidc_corp
+    groups_claim: groups
+    role_map:
+      ferret-admins: admin
+      ferret-auditors: auditor
+log:
+  level: info
+  format: json
