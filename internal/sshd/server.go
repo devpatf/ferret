@@ -79,15 +79,15 @@ type Server struct {
 	trusted []netip.Prefix
 
 	ipLim, userLim, apprLim *limiter
+	apprRate                *bucket // browser logins started in total
+	unauth, pendingAppr     *slots  // unauthenticated connections, pending browser logins
 
 	mu        sync.Mutex
-	unauth    map[netip.Addr]int
-	unauthAll int
 	conns     map[net.Conn]struct{}
 	hostCert  ssh.Signer
 	certUntil time.Time
 	certCA    string
-	limitLog  map[netip.Addr]time.Time
+	limitLog  map[string]*limitNote
 
 	wg sync.WaitGroup
 }
@@ -106,9 +106,12 @@ func New(o Options) (*Server, error) {
 	}
 	s := &Server{
 		o: o, cfg: o.Config, log: o.Logger.With("component", "sshd"), limits: o.Limits.withDefaults(), now: o.Now,
-		unauth: map[netip.Addr]int{}, conns: map[net.Conn]struct{}{}, limitLog: map[netip.Addr]time.Time{},
+		conns: map[net.Conn]struct{}{}, limitLog: map[string]*limitNote{},
 		trusted: o.Config.TrustedProxyPrefixes(),
 	}
+	s.unauth = newSlots(s.limits.MaxUnauthPerIP, s.limits.MaxUnauth)
+	s.pendingAppr = newSlots(s.limits.MaxPendingApprovalsPerIP, s.limits.MaxPendingApprovals)
+	s.apprRate = newBucket(s.limits.ApprovalsTotal, s.limits.Window, s.now)
 	s.ipLim = newLimiter(s.limits.IPFailures, s.limits.Window, s.limits.Lockout, s.now)
 	s.userLim = newLimiter(s.limits.UserFailures, s.limits.Window, s.limits.Lockout, s.now)
 	s.apprLim = newLimiter(s.limits.ApprovalsPerIP, s.limits.Window, s.limits.Window, s.now)
@@ -272,26 +275,6 @@ func (s *Server) trustedProxy(a net.Addr) bool {
 	return false
 }
 
-func (s *Server) acquireUnauth(ip netip.Addr) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.unauth[ip] >= s.limits.MaxUnauthPerIP || s.unauthAll >= s.limits.MaxUnauth {
-		return false
-	}
-	s.unauth[ip]++
-	s.unauthAll++
-	return true
-}
-
-func (s *Server) releaseUnauth(ip netip.Addr) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.unauth[ip]--; s.unauth[ip] <= 0 {
-		delete(s.unauth, ip)
-	}
-	s.unauthAll--
-}
-
 func (s *Server) handleConn(ctx context.Context, raw net.Conn) {
 	defer raw.Close()
 	conn := raw
@@ -306,24 +289,26 @@ func (s *Server) handleConn(ctx context.Context, raw net.Conn) {
 		}
 	}
 	ip := addrIP(conn.RemoteAddr())
-	if s.ipLim.blocked(ip.String()) {
-		s.rateLimited(ctx, ip)
+	src := sourceKey(ip)
+	if s.ipLim.blocked(src.String()) {
+		s.rateLimited(ctx, ip, "rate limited")
 		return
 	}
-	if !s.acquireUnauth(ip) {
-		s.rateLimited(ctx, ip)
+	if !s.unauth.acquire(src) {
+		s.rateLimited(ctx, ip, "rate limited")
 		return
 	}
 	released := false
 	release := func() {
 		if !released {
 			released = true
-			s.releaseUnauth(ip)
+			s.unauth.release(src)
 		}
 	}
 	defer release()
-	st := &connState{srv: s, raw: conn, ip: ip, ctx: ctx, reported: map[string]bool{}}
-	_ = conn.SetDeadline(s.now().Add(s.limits.HandshakeTimeout))
+	st := &connState{srv: s, raw: conn, ip: ip, src: src, ctx: ctx, reported: map[string]bool{},
+		deadline: s.now().Add(s.limits.HandshakeTimeout)}
+	_ = conn.SetDeadline(st.deadline)
 	sc, chans, reqs, err := ssh.NewServerConn(conn, s.serverConfig(st))
 	release()
 	if err != nil {
@@ -337,24 +322,59 @@ func (s *Server) handleConn(ctx context.Context, raw net.Conn) {
 	_ = sc.Close()
 }
 
-// rateLimited audits a refused connection at most once per minute per IP.
-func (s *Server) rateLimited(ctx context.Context, ip netip.Addr) {
-	s.mu.Lock()
-	last, seen := s.limitLog[ip]
+const maxLimitNotes = 10000
+
+type limitNote struct {
+	last       time.Time
+	suppressed int
+}
+
+// rateLimited audits a refusal by a limit. The first refusal per source /64 (or global key) and
+// reason is always audited, further ones at most once per minute with the number of refusals
+// suppressed in between, so a flood cannot fill the audit log.
+func (s *Server) rateLimited(ctx context.Context, ip netip.Addr, reason string) {
+	s.limitNotice(ctx, sourceKey(ip).String(), ip, reason, nil)
+}
+
+func (s *Server) limitNotice(ctx context.Context, key string, ip netip.Addr, reason string, extra map[string]any) {
+	key = reason + "|" + key
 	now := s.now()
-	if seen && now.Sub(last) < time.Minute {
+	s.mu.Lock()
+	n := s.limitLog[key]
+	if n == nil && len(s.limitLog) >= maxLimitNotes {
+		for k, v := range s.limitLog {
+			if now.Sub(v.last) >= time.Minute {
+				delete(s.limitLog, k)
+			}
+		}
+		if len(s.limitLog) >= maxLimitNotes {
+			// too many distinct sources at once: aggregate them all
+			key = reason + "|*"
+			n = s.limitLog[key]
+		}
+	}
+	if n == nil {
+		n = &limitNote{}
+		s.limitLog[key] = n
+	}
+	if !n.last.IsZero() && now.Sub(n.last) < time.Minute {
+		n.suppressed++
 		s.mu.Unlock()
 		return
 	}
-	if len(s.limitLog) > 10000 {
-		s.limitLog = map[netip.Addr]time.Time{}
-	}
-	s.limitLog[ip] = now
+	suppressed := n.suppressed
+	n.last, n.suppressed = now, 0
 	s.mu.Unlock()
+	data := map[string]any{"reason": reason, "transport": "ssh"}
+	if suppressed > 0 {
+		data["suppressed"] = suppressed
+	}
+	for k, v := range extra {
+		data[k] = v
+	}
 	_, _ = s.o.Audit.Emit(ctx, audit.Event{
 		Type: audit.TAuthFailure, Severity: audit.SevWarning, Outcome: audit.OutcomeDenied,
-		Actor: audit.Actor{Kind: audit.ActorAnonymous, IP: ip.String()},
-		Data:  map[string]any{"reason": "rate limited", "transport": "ssh"},
+		Actor: audit.Actor{Kind: audit.ActorAnonymous, IP: ip.String()}, Data: data,
 	})
 }
 

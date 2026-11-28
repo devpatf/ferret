@@ -1,20 +1,27 @@
 package sshd
 
 import (
+	"net/netip"
 	"sync"
 	"time"
 )
 
-// Limits tune the brute-force protection. Zero fields use the defaults.
+// Limits tune the brute-force protection. Zero fields use the defaults. Every per-source limit
+// counts an IPv6 source by its /64 (see sourceKey): a single host usually owns a whole /64.
 type Limits struct {
-	IPFailures       int           // failed attempts per source IP and window (default 30)
-	UserFailures     int           // failed attempts per Ferret user and window (default 10)
-	Window           time.Duration // counting window (default 10m)
-	Lockout          time.Duration // first lockout; doubles per repeated lockout up to 1h (default 5m)
-	ApprovalsPerIP   int           // browser confirmations started per IP and window (default 10)
-	MaxUnauthPerIP   int           // concurrent unauthenticated connections per IP (default 16)
-	MaxUnauth        int           // concurrent unauthenticated connections in total (default 512)
-	HandshakeTimeout time.Duration // key exchange + authentication (default 30s, extended for browser approvals)
+	IPFailures     int           // failed attempts per source and window (default 30)
+	UserFailures   int           // failed attempts per Ferret user and window, after proof of possession (default 10)
+	Window         time.Duration // counting window (default 10m)
+	Lockout        time.Duration // first lockout; doubles per repeated lockout up to 1h (default 5m)
+	ApprovalsPerIP int           // browser logins started per source and window (default 10)
+	ApprovalsTotal int           // browser logins started in total per window, as a token bucket (default 300)
+	// Concurrent pending browser logins (default 3 per source, 64 in total). Only a connection
+	// holding such a slot gets its handshake deadline extended to the approval's lifetime.
+	MaxPendingApprovalsPerIP int
+	MaxPendingApprovals      int
+	MaxUnauthPerIP           int           // concurrent unauthenticated connections per source (default 16)
+	MaxUnauth                int           // concurrent unauthenticated connections in total (default 512)
+	HandshakeTimeout         time.Duration // key exchange + authentication (default 30s, extended for browser approvals)
 }
 
 func (l Limits) withDefaults() Limits {
@@ -32,6 +39,15 @@ func (l Limits) withDefaults() Limits {
 	}
 	if l.ApprovalsPerIP <= 0 {
 		l.ApprovalsPerIP = 10
+	}
+	if l.ApprovalsTotal <= 0 {
+		l.ApprovalsTotal = 300
+	}
+	if l.MaxPendingApprovalsPerIP <= 0 {
+		l.MaxPendingApprovalsPerIP = 3
+	}
+	if l.MaxPendingApprovals <= 0 {
+		l.MaxPendingApprovals = 64
 	}
 	if l.MaxUnauthPerIP <= 0 {
 		l.MaxUnauthPerIP = 16
@@ -123,4 +139,78 @@ func (l *limiter) prune(now time.Time) {
 			}
 		}
 	}
+}
+
+// sourceKey is the unit all per-source limits count in: the address for IPv4 and the /64 for
+// IPv6 (a client usually controls its whole /64 and could rotate addresses within it).
+func sourceKey(ip netip.Addr) netip.Addr {
+	ip = ip.Unmap().WithZone("")
+	if ip.Is6() {
+		if p, err := ip.Prefix(64); err == nil {
+			return p.Addr()
+		}
+	}
+	return ip
+}
+
+// bucket is a token bucket refilled at max tokens per window.
+type bucket struct {
+	mu     sync.Mutex
+	max    float64
+	tokens float64
+	rate   float64 // tokens per second
+	last   time.Time
+	now    func() time.Time
+}
+
+func newBucket(max int, window time.Duration, now func() time.Time) *bucket {
+	return &bucket{max: float64(max), tokens: float64(max), rate: float64(max) / window.Seconds(), last: now(), now: now}
+}
+
+// take consumes one token if available.
+func (b *bucket) take() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.now()
+	if d := now.Sub(b.last).Seconds(); d > 0 {
+		b.tokens = min(b.max, b.tokens+d*b.rate)
+	}
+	b.last = now
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
+}
+
+// slots counts concurrent holders per key and in total.
+type slots struct {
+	mu          sync.Mutex
+	perKey, all int
+	m           map[netip.Addr]int
+	total       int
+}
+
+func newSlots(perKey, all int) *slots {
+	return &slots{perKey: perKey, all: all, m: map[netip.Addr]int{}}
+}
+
+func (s *slots) acquire(k netip.Addr) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.m[k] >= s.perKey || s.total >= s.all {
+		return false
+	}
+	s.m[k]++
+	s.total++
+	return true
+}
+
+func (s *slots) release(k netip.Addr) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.m[k]--; s.m[k] <= 0 {
+		delete(s.m, k)
+	}
+	s.total--
 }

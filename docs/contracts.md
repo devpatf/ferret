@@ -230,9 +230,14 @@ func (s *Server) TestTargetLogin(ctx context.Context, t *core.Target, login stri
 func (s *Server) HostPublicKey() ssh.PublicKey
 type Limits struct {
     IPFailures, UserFailures int; Window, Lockout time.Duration  // defaults 30, 10, 10m, 5m (doubling up to 1h)
-    ApprovalsPerIP, MaxUnauthPerIP, MaxUnauth int                // defaults 10, 16, 512
-    HandshakeTimeout time.Duration                               // default 30s (extended during browser approvals)
+    ApprovalsPerIP, ApprovalsTotal int                           // browser logins started per window: 10 per source, 300 in total
+    MaxPendingApprovalsPerIP, MaxPendingApprovals int            // concurrently pending browser logins: 3 per source, 64 in total
+    MaxUnauthPerIP, MaxUnauth int                                // defaults 16, 512
+    HandshakeTimeout time.Duration                               // default 30s (extended only while holding a pending-approval slot)
 }
+// All per-source limits count IPv6 sources by their /64. Refusals by a limit are audited as
+// auth.failure (outcome denied): the first per source and reason, then at most once a minute with
+// data.suppressed = refusals since the last event.
 type TargetTest struct {
     Reachable bool `json:"reachable"`; Error string `json:"error,omitempty"`
     HostKeyType string `json:"host_key_type"`; Fingerprint string `json:"fingerprint"`; Randomart string `json:"randomart"`
