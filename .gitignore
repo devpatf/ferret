@@ -1,0 +1,20 @@
+# build
+/dist/
+/bin/
+/web/node_modules/
+/web/dist/
+/internal/api/webdist/
+
+# local data & secrets
+/data/
+*.db
+*.db-*
+seal.key
+master_key*
+.env
+.env.*
+
+# editor
+.idea/
+.vscode/
+*.swp
