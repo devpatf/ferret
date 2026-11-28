@@ -1,0 +1,625 @@
+package auth
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/oauth2"
+
+	"github.com/devpatf/ferret/internal/audit"
+	"github.com/devpatf/ferret/internal/config"
+	"github.com/devpatf/ferret/internal/core"
+	"github.com/devpatf/ferret/internal/ids"
+	"github.com/devpatf/ferret/internal/store"
+)
+
+// OIDCBindCookie binds an authorization request to the browser that started it (login CSRF).
+const OIDCBindCookie = "ferret_oidc"
+
+const backchannelEvent = "http://schemas.openid.net/event/backchannel-logout"
+
+// OIDC handles all configured OpenID Connect providers.
+type OIDC struct {
+	s      *Service
+	client *http.Client
+
+	mu        sync.Mutex
+	providers map[string]*oidcProvider
+	states    map[string]*oidcState
+	jtis      map[string]time.Time
+}
+
+type oidcProvider struct {
+	cfg      config.OIDCProvider
+	op       *oidc.Provider
+	verifier *oidc.IDTokenVerifier
+	logout   *oidc.IDTokenVerifier
+	oauth    *oauth2.Config
+}
+
+type oidcState struct {
+	provider   string
+	nonce      string
+	verifier   string
+	returnTo   string
+	bind       string // sha256 of the bind cookie
+	reauth     bool
+	reauthUser string
+	oldSession string // id hash of the session that started a re-auth
+	started    time.Time
+	expires    time.Time
+}
+
+// ProviderInfo is the public description of a provider.
+type ProviderInfo struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+func newOIDC(s *Service, client *http.Client) *OIDC {
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	return &OIDC{s: s, client: client, providers: map[string]*oidcProvider{}, states: map[string]*oidcState{}, jtis: map[string]time.Time{}}
+}
+
+// Providers lists the configured providers.
+func (o *OIDC) Providers() []ProviderInfo {
+	out := []ProviderInfo{}
+	for _, p := range o.s.cfg.OIDC {
+		out = append(out, ProviderInfo{ID: p.ID, Name: p.Name})
+	}
+	return out
+}
+
+// ProviderConfig returns the configuration of a provider (nil if unknown).
+func (o *OIDC) ProviderConfig(id string) *config.OIDCProvider {
+	for i := range o.s.cfg.OIDC {
+		if o.s.cfg.OIDC[i].ID == id {
+			return &o.s.cfg.OIDC[i]
+		}
+	}
+	return nil
+}
+
+func (o *OIDC) ctx(ctx context.Context) context.Context { return oidc.ClientContext(ctx, o.client) }
+
+// provider returns an initialised provider (discovery happens lazily so that an unreachable IdP does
+// not prevent Ferret from starting).
+func (o *OIDC) provider(ctx context.Context, id string) (*oidcProvider, error) {
+	o.mu.Lock()
+	p, ok := o.providers[id]
+	o.mu.Unlock()
+	if ok {
+		return p, nil
+	}
+	pc := o.ProviderConfig(id)
+	if pc == nil {
+		return nil, ErrNotFound
+	}
+	op, err := oidc.NewProvider(o.ctx(ctx), pc.Issuer)
+	if err != nil {
+		return nil, fmt.Errorf("oidc %s: discovery failed: %w", id, err)
+	}
+	secret, err := pc.SecretFor()
+	if err != nil {
+		return nil, fmt.Errorf("oidc %s: client secret: %w", id, err)
+	}
+	p = &oidcProvider{
+		cfg:      *pc,
+		op:       op,
+		verifier: op.Verifier(&oidc.Config{ClientID: pc.ClientID, Now: o.s.now}),
+		logout:   op.Verifier(&oidc.Config{ClientID: pc.ClientID, SkipExpiryCheck: true, Now: o.s.now}),
+		oauth: &oauth2.Config{
+			ClientID: pc.ClientID, ClientSecret: secret, Endpoint: op.Endpoint(), Scopes: pc.Scopes,
+			RedirectURL: strings.TrimRight(o.s.cfg.PublicURL, "/") + "/auth/oidc/" + url.PathEscape(pc.ID) + "/callback",
+		},
+	}
+	o.mu.Lock()
+	o.providers[id] = p
+	o.mu.Unlock()
+	return p, nil
+}
+
+// SafeReturnTo accepts only same-origin absolute paths (no scheme, no host, no "//" or "/\").
+func SafeReturnTo(s string) string {
+	if s == "" || !strings.HasPrefix(s, "/") || strings.HasPrefix(s, "//") || strings.HasPrefix(s, "/\\") || strings.ContainsAny(s, "\r\n\t\\") {
+		return "/"
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil {
+		return "/"
+	}
+	return s
+}
+
+// StartResult is the redirect for /auth/oidc/{p}/start.
+type StartResult struct {
+	RedirectURL string
+	BindCookie  *http.Cookie
+}
+
+// Start begins an authorization code flow with PKCE, state and nonce. current is the existing
+// session for re-auth (may be nil).
+func (o *OIDC) Start(ctx context.Context, providerID, returnTo string, reauth bool, current *Session) (*StartResult, error) {
+	p, err := o.provider(ctx, providerID)
+	if err != nil {
+		return nil, err
+	}
+	if reauth && current == nil {
+		return nil, ErrSessionInvalid
+	}
+	bind := ids.HexToken(32)
+	st := &oidcState{
+		provider: providerID, nonce: ids.HexToken(16), verifier: oauth2.GenerateVerifier(), returnTo: SafeReturnTo(returnTo),
+		bind: ids.HashSecret(bind), reauth: reauth, started: o.s.now(), expires: o.s.now().Add(10 * time.Minute),
+	}
+	if current != nil {
+		st.oldSession = current.Record.IDHash
+		if reauth {
+			st.reauthUser = current.User.ID
+		}
+	}
+	state := ids.HexToken(24)
+	o.mu.Lock()
+	o.gcLocked()
+	o.states[state] = st
+	o.mu.Unlock()
+	opts := []oauth2.AuthCodeOption{oidc.Nonce(st.nonce), oauth2.S256ChallengeOption(st.verifier)}
+	if reauth {
+		opts = append(opts, oauth2.SetAuthURLParam("prompt", "login"), oauth2.SetAuthURLParam("max_age", "0"))
+	}
+	c := &http.Cookie{Name: OIDCBindCookie, Value: bind, Path: "/auth/oidc/", HttpOnly: true, Secure: !o.s.cfg.Dev,
+		SameSite: http.SameSiteLaxMode, MaxAge: 600}
+	return &StartResult{RedirectURL: p.oauth.AuthCodeURL(state, opts...), BindCookie: c}, nil
+}
+
+func (o *OIDC) gcLocked() {
+	now := o.s.now()
+	for k, v := range o.states {
+		if now.After(v.expires) {
+			delete(o.states, k)
+		}
+	}
+	for k, t := range o.jtis {
+		if now.Sub(t) > time.Hour {
+			delete(o.jtis, k)
+		}
+	}
+}
+
+// CallbackResult is the outcome of a successful callback.
+type CallbackResult struct {
+	Session  *Session
+	Cookie   string
+	ReturnTo string
+	Reauth   bool
+	// OldSession is the id hash of the browser's previous session, which the caller has to drop.
+	OldSession string
+}
+
+// Mapping is the result of applying a provider's claim mapping.
+type Mapping struct {
+	Username     string   `json:"username"`
+	Email        string   `json:"email,omitempty"`
+	DisplayName  string   `json:"display_name,omitempty"`
+	IdPGroups    []string `json:"idp_groups"`
+	Groups       []string `json:"groups"`
+	Roles        []string `json:"roles"`
+	Allowed      bool     `json:"allowed"`
+	DeniedReason string   `json:"denied_reason,omitempty"`
+}
+
+var usernameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+
+// MapClaims applies username/groups/role mapping and allowed_groups to claims.
+func MapClaims(pc *config.OIDCProvider, claims map[string]any) *Mapping {
+	m := &Mapping{IdPGroups: []string{}, Groups: []string{}, Roles: []string{}}
+	m.Username = claimString(claims, pc.UsernameClaim)
+	if m.Username == "" {
+		if e := claimString(claims, "email"); e != "" {
+			m.Username, _, _ = strings.Cut(e, "@")
+		}
+	}
+	m.Email = claimString(claims, "email")
+	m.DisplayName = claimString(claims, "name")
+	m.IdPGroups = claimStrings(claimPath(claims, pc.GroupsClaim))
+	seenG, seenR := map[string]bool{}, map[string]bool{}
+	for _, g := range m.IdPGroups {
+		fg := g
+		if len(pc.GroupMap) > 0 {
+			var ok bool
+			if fg, ok = pc.GroupMap[g]; !ok {
+				fg = ""
+			}
+		}
+		if fg != "" && !seenG[fg] {
+			seenG[fg] = true
+			m.Groups = append(m.Groups, fg)
+		}
+		if r, ok := pc.RoleMap[g]; ok && !seenR[r] {
+			seenR[r] = true
+			m.Roles = append(m.Roles, r)
+		}
+	}
+	sort.Strings(m.Groups)
+	sort.Strings(m.Roles)
+	m.Allowed = true
+	if !usernameRe.MatchString(m.Username) {
+		m.Allowed, m.DeniedReason = false, "no usable username claim"
+	} else if len(pc.AllowedGroups) > 0 {
+		ok := false
+		for _, a := range pc.AllowedGroups {
+			for _, g := range m.IdPGroups {
+				if a == g {
+					ok = true
+				}
+			}
+		}
+		if !ok {
+			m.Allowed, m.DeniedReason = false, "not a member of an allowed group"
+		}
+	}
+	return m
+}
+
+// claimPath resolves a dotted path ("realm_access.roles") in a claims map.
+func claimPath(claims map[string]any, path string) any {
+	if path == "" {
+		return nil
+	}
+	if v, ok := claims[path]; ok { // keys may contain dots (e.g. URL-style claim names)
+		return v
+	}
+	var cur any = claims
+	for _, part := range strings.Split(path, ".") {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil
+		}
+		cur = m[part]
+	}
+	return cur
+}
+
+func claimString(claims map[string]any, path string) string {
+	s, _ := claimPath(claims, path).(string)
+	return strings.TrimSpace(s)
+}
+
+func claimStrings(v any) []string {
+	out := []string{}
+	switch x := v.(type) {
+	case string:
+		for _, p := range strings.Split(x, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				out = append(out, p)
+			}
+		}
+	case []any:
+		for _, e := range x {
+			if s, ok := e.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+	case []string:
+		out = append(out, x...)
+	}
+	return out
+}
+
+// Callback completes the flow: verifies state, browser binding, code (PKCE), ID token and nonce,
+// maps claims, provisions/updates the user and creates a session.
+func (o *OIDC) Callback(ctx context.Context, providerID, state, code, idpError, bindCookie string, ip netip.Addr, ua string) (*CallbackResult, error) {
+	o.mu.Lock()
+	st, ok := o.states[state]
+	if ok {
+		delete(o.states, state) // single use
+	}
+	o.mu.Unlock()
+	fail := func(reason string, u *core.User, err error) (*CallbackResult, error) {
+		a := audit.Actor{Kind: audit.ActorAnonymous, IP: ip.String(), Auth: core.AuthOIDC}
+		if u != nil {
+			a.Kind, a.ID, a.Name = audit.ActorUser, u.ID, u.Name
+		}
+		_, _ = o.s.emit(ctx, audit.Event{Type: audit.TAuthFailure, Severity: audit.SevNotice, Actor: a, Outcome: audit.OutcomeFailure,
+			Data: map[string]any{"reason": reason, "channel": "web", "provider": providerID}})
+		if err == nil {
+			err = ErrInvalidCredentials
+		}
+		return nil, err
+	}
+	if !ok || st.provider != providerID || o.s.now().After(st.expires) {
+		return fail("invalid_state", nil, nil)
+	}
+	if bindCookie == "" || subtle.ConstantTimeCompare([]byte(ids.HashSecret(bindCookie)), []byte(st.bind)) != 1 {
+		return fail("browser_binding", nil, nil)
+	}
+	if idpError != "" {
+		return fail("idp_error", nil, fmt.Errorf("%w: identity provider returned an error", ErrInvalidCredentials))
+	}
+	p, err := o.provider(ctx, providerID)
+	if err != nil {
+		return nil, err
+	}
+	tok, err := p.oauth.Exchange(o.ctx(ctx), code, oauth2.VerifierOption(st.verifier))
+	if err != nil {
+		return fail("code_exchange", nil, nil)
+	}
+	raw, _ := tok.Extra("id_token").(string)
+	if raw == "" {
+		return fail("no_id_token", nil, nil)
+	}
+	idt, err := p.verifier.Verify(o.ctx(ctx), raw)
+	if err != nil {
+		return fail("id_token_invalid", nil, nil)
+	}
+	if subtle.ConstantTimeCompare([]byte(idt.Nonce), []byte(st.nonce)) != 1 {
+		return fail("nonce_mismatch", nil, nil)
+	}
+	claims := map[string]any{}
+	if err := idt.Claims(&claims); err != nil {
+		return fail("claims", nil, nil)
+	}
+	m := MapClaims(&p.cfg, claims)
+	u, provisioned, err := o.resolveUser(ctx, &p.cfg, idt.Subject, m)
+	if err != nil {
+		return fail("provisioning", nil, err)
+	}
+	if !m.Allowed {
+		return fail("not_allowed", u, fmt.Errorf("%w: %s", ErrForbidden, m.DeniedReason))
+	}
+	if !u.Active() {
+		return fail("disabled", u, nil)
+	}
+	authTime := o.s.now().UTC()
+	if at, ok := claims["auth_time"].(float64); ok && at > 0 {
+		authTime = time.Unix(int64(at), 0).UTC()
+		if authTime.After(o.s.now()) {
+			authTime = o.s.now().UTC()
+		}
+	}
+	if st.reauth {
+		if u.ID != st.reauthUser {
+			return fail("reauth_user_mismatch", u, fmt.Errorf("%w: re-authentication must use the same account", ErrForbidden))
+		}
+		if authTime.Before(st.started.Add(-30 * time.Second)) {
+			return fail("reauth_not_fresh", u, fmt.Errorf("%w: identity provider did not perform a fresh login", ErrReauthRequired))
+		}
+	}
+	acr := claimString(claims, "acr")
+	amr := claimStrings(claims["amr"])
+	actor := audit.Actor{Kind: audit.ActorUser, ID: u.ID, Name: u.Name, IP: ip.String(), Auth: core.AuthOIDC, ACR: acr}
+	if provisioned {
+		if _, err := o.s.emit(ctx, audit.Event{Type: audit.TUserChanged, Actor: actor, Subject: &audit.Subject{Kind: "user", ID: u.ID, Name: u.Name},
+			Outcome: audit.OutcomeSuccess, Data: map[string]any{"action": "provisioned", "provider": providerID}}); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := o.s.emit(ctx, audit.Event{Type: audit.TAuthSuccess, Actor: actor, Outcome: audit.OutcomeSuccess,
+		Data: map[string]any{"channel": "web", "provider": providerID, "amr": amr, "groups": m.Groups, "roles": m.Roles, "reauth": st.reauth}}); err != nil {
+		return nil, err
+	}
+	// sync profile, groups, roles
+	now := o.s.now().UTC()
+	u.LastSSOAt = &now
+	if m.Email != "" {
+		u.Email = m.Email
+	}
+	if m.DisplayName != "" {
+		u.DisplayName = m.DisplayName
+	}
+	if err := o.s.st.UpdateUser(ctx, u); err != nil {
+		return nil, err
+	}
+	if err := o.s.st.UpsertIdentity(ctx, u.ID, providerID, idt.Subject, storableClaims(claims)); err != nil {
+		return nil, err
+	}
+	if err := o.s.st.SyncIdPGroups(ctx, u.ID, m.Groups); err != nil {
+		return nil, err
+	}
+	if err := o.s.st.SyncIdPRoles(ctx, u.ID, providerID, m.Roles); err != nil {
+		return nil, err
+	}
+	sess, cookie, err := o.s.CreateSession(ctx, NewSessionParams{
+		User: u, Method: core.AuthOIDC, ACR: acr, AMR: amr, Provider: providerID, OIDCSID: claimString(claims, "sid"),
+		Refresh: tok.RefreshToken, IP: ip, UserAgent: ua, AuthTime: authTime,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &CallbackResult{Session: sess, Cookie: cookie, ReturnTo: st.returnTo, Reauth: st.reauth, OldSession: st.oldSession}, nil
+}
+
+func storableClaims(c map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, v := range c {
+		switch k {
+		case "nonce", "at_hash", "c_hash":
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// resolveUser finds or provisions the Ferret user for (provider, subject).
+func (o *OIDC) resolveUser(ctx context.Context, pc *config.OIDCProvider, subject string, m *Mapping) (*core.User, bool, error) {
+	u, err := o.s.st.GetUserByIdentity(ctx, pc.ID, subject)
+	if err == nil {
+		return u, false, nil
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		return nil, false, err
+	}
+	if !m.Allowed {
+		return nil, false, fmt.Errorf("%w: %s", ErrForbidden, m.DeniedReason)
+	}
+	source := core.SourceOIDCPrefix + pc.ID
+	// a user pre-created by an admin for this provider (same name, no identity yet) is linked
+	if ex, err := o.s.st.GetUserByName(ctx, m.Username); err == nil {
+		has, _ := o.s.st.HasIdentity(ctx, ex.ID, pc.ID)
+		if ex.Source == source && !has {
+			return ex, false, nil
+		}
+		// never link to a local account or another provider's account by name (account takeover)
+		return nil, false, fmt.Errorf("%w: user name %q is already taken", ErrConflict, m.Username)
+	}
+	if pc.AutoCreate != nil && !*pc.AutoCreate {
+		return nil, false, fmt.Errorf("%w: user is not provisioned", ErrForbidden)
+	}
+	u = &core.User{Name: m.Username, Email: m.Email, DisplayName: m.DisplayName, Source: source, Status: core.UserActive}
+	if err := o.s.st.CreateUser(ctx, u); err != nil {
+		return nil, false, err
+	}
+	return u, true, nil
+}
+
+// Backchannel handles an OIDC Back-Channel Logout token.
+func (o *OIDC) Backchannel(ctx context.Context, providerID, logoutToken string) error {
+	p, err := o.provider(ctx, providerID)
+	if err != nil {
+		return err
+	}
+	t, err := p.logout.Verify(o.ctx(ctx), logoutToken)
+	if err != nil {
+		return fmt.Errorf("%w: invalid logout token", ErrBadRequest)
+	}
+	var c struct {
+		SID    string         `json:"sid"`
+		JTI    string         `json:"jti"`
+		Nonce  *string        `json:"nonce"`
+		Events map[string]any `json:"events"`
+	}
+	if err := t.Claims(&c); err != nil {
+		return fmt.Errorf("%w: invalid logout token", ErrBadRequest)
+	}
+	if _, ok := c.Events[backchannelEvent]; !ok || c.Nonce != nil || (c.SID == "" && t.Subject == "") {
+		return fmt.Errorf("%w: not a logout token", ErrBadRequest)
+	}
+	now := o.s.now()
+	if t.IssuedAt.IsZero() || now.Sub(t.IssuedAt) > 10*time.Minute || t.IssuedAt.Sub(now) > 2*time.Minute {
+		return fmt.Errorf("%w: stale logout token", ErrBadRequest)
+	}
+	if c.JTI != "" {
+		o.mu.Lock()
+		_, seen := o.jtis[providerID+"|"+c.JTI]
+		o.jtis[providerID+"|"+c.JTI] = now
+		o.mu.Unlock()
+		if seen {
+			return fmt.Errorf("%w: replayed logout token", ErrBadRequest)
+		}
+	}
+	userID := ""
+	if t.Subject != "" {
+		userID, _ = o.s.st.UserIDByIdentity(ctx, providerID, t.Subject)
+	}
+	if c.SID == "" && userID == "" {
+		return nil // unknown subject: nothing to do
+	}
+	if _, err := o.s.emit(ctx, audit.Event{Type: audit.TAuthLogout, Actor: audit.Actor{Kind: audit.ActorSystem, Name: "oidc:" + providerID},
+		Subject: &audit.Subject{Kind: "user", ID: userID}, Outcome: audit.OutcomeSuccess,
+		Data: map[string]any{"reason": "backchannel_logout", "provider": providerID, "by_sid": c.SID != ""}}); err != nil {
+		return err
+	}
+	_, err = o.s.st.DeleteWebSessionsByOIDC(ctx, providerID, c.SID, userID)
+	return err
+}
+
+// RevalidateOnce refreshes tokens of OIDC sessions not revalidated for RefreshInterval. Sessions
+// whose refresh is rejected by the IdP (or whose user is no longer allowed) are deleted.
+func (o *OIDC) RevalidateOnce(ctx context.Context) error {
+	list, err := o.s.st.RefreshableWebSessions(ctx, o.s.now().Add(-RefreshInterval), 100)
+	if err != nil {
+		return err
+	}
+	for _, ws := range list {
+		o.revalidate(ctx, ws)
+	}
+	return nil
+}
+
+func (o *OIDC) revalidate(ctx context.Context, ws *store.WebSession) {
+	p, err := o.provider(ctx, ws.Provider)
+	if err != nil {
+		return // provider unreachable: keep the session, try again later
+	}
+	rt, err := o.s.box.Open(refreshPurpose(ws.IDHash), ws.RefreshEnc)
+	if err != nil {
+		o.drop(ctx, ws, "refresh_token_unreadable")
+		return
+	}
+	tok, err := p.oauth.TokenSource(o.ctx(ctx), &oauth2.Token{RefreshToken: string(rt), Expiry: time.Unix(1, 0)}).Token()
+	if err != nil {
+		var re *oauth2.RetrieveError
+		if errors.As(err, &re) && re.Response != nil && re.Response.StatusCode >= 400 && re.Response.StatusCode < 500 {
+			o.drop(ctx, ws, "idp_revalidation_failed")
+		}
+		return
+	}
+	if raw, _ := tok.Extra("id_token").(string); raw != "" {
+		if idt, err := p.verifier.Verify(o.ctx(ctx), raw); err == nil {
+			claims := map[string]any{}
+			if idt.Claims(&claims) == nil {
+				if m := MapClaims(&p.cfg, claims); !m.Allowed {
+					o.drop(ctx, ws, "no_longer_allowed")
+					return
+				} else {
+					_ = o.s.st.SyncIdPGroups(ctx, ws.UserID, m.Groups)
+					_ = o.s.st.SyncIdPRoles(ctx, ws.UserID, ws.Provider, m.Roles)
+				}
+			}
+		}
+	}
+	next := string(rt)
+	if tok.RefreshToken != "" {
+		next = tok.RefreshToken
+	}
+	enc, err := o.s.box.Seal(refreshPurpose(ws.IDHash), []byte(next))
+	if err != nil {
+		return
+	}
+	_ = o.s.st.UpdateWebSessionRefresh(ctx, ws.IDHash, enc, o.s.now())
+}
+
+func (o *OIDC) drop(ctx context.Context, ws *store.WebSession, reason string) {
+	var id core.Identity
+	_ = json.Unmarshal([]byte(ws.Identity), &id)
+	if _, err := o.s.emit(ctx, audit.Event{Type: audit.TAuthLogout, Actor: audit.Actor{Kind: audit.ActorSystem, Name: "oidc:" + ws.Provider},
+		Subject: &audit.Subject{Kind: "user", ID: ws.UserID, Name: id.UserName}, Outcome: audit.OutcomeSuccess,
+		Data: map[string]any{"reason": reason, "provider": ws.Provider}}); err != nil {
+		return
+	}
+	_ = o.s.st.DeleteWebSession(ctx, ws.IDHash)
+}
+
+// Run revalidates OIDC sessions every minute and prunes expired sessions until ctx is done.
+func (s *Service) Run(ctx context.Context) error {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+			if err := s.OIDC.RevalidateOnce(ctx); err != nil {
+				s.log.Warn("oidc revalidation", "err", err)
+			}
+			if _, err := s.PruneSessions(ctx); err != nil {
+				s.log.Warn("prune web sessions", "err", err)
+			}
+		}
+	}
+}
