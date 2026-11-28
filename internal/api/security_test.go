@@ -715,3 +715,61 @@ func TestSecCLITokens(t *testing.T) {
 		t.Fatalf("ferret login token survived the IdP logout: %d %s", r.Code, r.Body)
 	}
 }
+
+// L6: an OIDC re-auth without auth_time is not fresh; a refresh without ID token re-checks
+// allowed_groups via userinfo (or fails); IdP groups are namespaced by the provider.
+func TestSecOIDCRevalidationGaps(t *testing.T) {
+	idp := authtest.NewIdP()
+	defer idp.Server.Close()
+	h := oidcHarness(t, idp)
+	ctx := context.Background()
+	// a local group with the same name as an IdP group stays local
+	local := &core.Group{Name: "db-team"}
+	_ = h.st.CreateGroup(ctx, local)
+	claims := map[string]any{"sub": "sub-bob", "preferred_username": "bob", "groups": []any{"db-team"}}
+	idp.SetClaims(claims)
+	c := h.client()
+	if _, err := ssoLogin(t, h, idp, c, ""); err != nil {
+		t.Fatal(err)
+	}
+	var me map[string]any
+	c.do("GET", "/api/v1/me", nil).json(&me)
+	if g := toStrings(me["groups"]); contains(g, "db-team") || !contains(g, "corp:db-team") {
+		t.Fatalf("IdP group not namespaced: %v", g)
+	}
+
+	idp.OmitAuthTime = true
+	if loc, _ := ssoLogin(t, h, idp, c, "?reauth=1"); !strings.Contains(loc, "reauth_not_fresh") {
+		t.Fatalf("re-auth without auth_time accepted: %s", loc)
+	}
+	idp.OmitAuthTime = false
+	c = h.client()
+	if _, err := ssoLogin(t, h, idp, c, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	idp.RefreshWithoutIDToken = true
+	idp.UserInfo = map[string]any{"sub": "sub-bob", "groups": []any{"db-team"}}
+	h.clock.Advance(auth.RefreshInterval + time.Minute)
+	_ = h.auth.OIDC.RevalidateOnce(ctx)
+	if r := c.do("GET", "/api/v1/me", nil); r.Code != 200 {
+		t.Fatalf("still allowed per userinfo, but session dropped: %d", r.Code)
+	}
+	idp.UserInfo = map[string]any{"sub": "sub-bob", "groups": []any{"contractors"}}
+	h.clock.Advance(auth.RefreshInterval + time.Minute)
+	_ = h.auth.OIDC.RevalidateOnce(ctx)
+	if r := c.do("GET", "/api/v1/me", nil); r.Code != 401 {
+		t.Fatalf("removed from allowed_groups, session alive: %d", r.Code)
+	}
+	c = h.client()
+	idp.RefreshWithoutIDToken = false
+	if _, err := ssoLogin(t, h, idp, c, ""); err != nil {
+		t.Fatal(err)
+	}
+	idp.RefreshWithoutIDToken, idp.UserInfo = true, nil // userinfo unavailable → revalidation failed
+	h.clock.Advance(auth.RefreshInterval + time.Minute)
+	_ = h.auth.OIDC.RevalidateOnce(ctx)
+	if r := c.do("GET", "/api/v1/me", nil); r.Code != 401 {
+		t.Fatalf("refresh without ID token and without userinfo kept the session: %d", r.Code)
+	}
+}

@@ -252,7 +252,13 @@ func MapClaims(pc *config.OIDCProvider, claims map[string]any) *Mapping {
 	m.IdPGroups = claimStrings(claimPath(claims, pc.GroupsClaim))
 	seenG, seenR := map[string]bool{}, map[string]bool{}
 	for _, g := range m.IdPGroups {
+		// IdP groups are namespaced by the provider ("corp:db-team") so that an IdP group can never
+		// stand in for a local group or another provider's group of the same name; group_map maps
+		// explicitly (unmapped groups are then ignored).
 		fg := g
+		if pc.ID != "" {
+			fg = pc.ID + ":" + g
+		}
 		if len(pc.GroupMap) > 0 {
 			var ok bool
 			if fg, ok = pc.GroupMap[g]; !ok {
@@ -273,20 +279,23 @@ func MapClaims(pc *config.OIDCProvider, claims map[string]any) *Mapping {
 	m.Allowed = true
 	if !usernameRe.MatchString(m.Username) {
 		m.Allowed, m.DeniedReason = false, "no usable username claim"
-	} else if len(pc.AllowedGroups) > 0 {
-		ok := false
-		for _, a := range pc.AllowedGroups {
-			for _, g := range m.IdPGroups {
-				if a == g {
-					ok = true
-				}
-			}
-		}
-		if !ok {
-			m.Allowed, m.DeniedReason = false, "not a member of an allowed group"
-		}
+	} else if !groupsAllowed(pc, m.IdPGroups) {
+		m.Allowed, m.DeniedReason = false, "not a member of an allowed group"
 	}
 	return m
+}
+
+// groupsAllowed applies allowed_groups (raw IdP group names) to the user's IdP groups.
+func groupsAllowed(pc *config.OIDCProvider, idpGroups []string) bool {
+	if len(pc.AllowedGroups) == 0 {
+		return true
+	}
+	for _, a := range pc.AllowedGroups {
+		if slices.Contains(idpGroups, a) {
+			return true
+		}
+	}
+	return false
 }
 
 // claimPath resolves a dotted path ("realm_access.roles") in a claims map.
@@ -416,7 +425,8 @@ func (o *OIDC) Callback(ctx context.Context, providerID, state, code, idpError, 
 		if u.ID != st.reauthUser {
 			return fail("reauth_user_mismatch", u, fmt.Errorf("%w: re-authentication must use the same account", ErrForbidden))
 		}
-		if authTime.Before(st.started.Add(-30 * time.Second)) {
+		// without an IdP-asserted auth_time nothing proves that the IdP authenticated the user again
+		if len(flags) == 0 || authTime.Before(st.started.Add(-30*time.Second)) {
 			return fail("reauth_not_fresh", u, fmt.Errorf("%w: identity provider did not perform a fresh login", ErrReauthRequired))
 		}
 	}
@@ -448,7 +458,7 @@ func (o *OIDC) Callback(ctx context.Context, providerID, state, code, idpError, 
 	if err := o.s.st.UpsertIdentity(ctx, u.ID, providerID, idt.Subject, storableClaims(claims)); err != nil {
 		return nil, err
 	}
-	if err := o.s.st.SyncIdPGroups(ctx, u.ID, m.Groups); err != nil {
+	if err := o.s.st.SyncProviderGroups(ctx, u.ID, providerID, m.Groups); err != nil {
 		return nil, err
 	}
 	if err := o.s.st.SyncIdPRoles(ctx, u.ID, providerID, o.staffConflictFree(ctx, u.ID, u.Name, providerID, m.Roles)); err != nil {
@@ -630,22 +640,32 @@ func (o *OIDC) revalidate(ctx context.Context, ws *store.WebSession) {
 		}
 		return
 	}
+	subject, _ := o.s.st.IdentitySubject(ctx, ws.UserID, ws.Provider)
+	claims := map[string]any{}
 	if raw, _ := tok.Extra("id_token").(string); raw != "" {
-		if idt, err := p.verifier.Verify(o.ctx(ctx), raw); err == nil {
-			claims := map[string]any{}
-			if idt.Claims(&claims) == nil {
-				if m := MapClaims(&p.cfg, claims); !m.Allowed {
-					o.drop(ctx, ws, "no_longer_allowed")
-					return
-				} else {
-					var id core.Identity
-					_ = json.Unmarshal([]byte(ws.Identity), &id)
-					_ = o.s.st.SyncIdPGroups(ctx, ws.UserID, m.Groups)
-					_ = o.s.st.SyncIdPRoles(ctx, ws.UserID, ws.Provider, o.staffConflictFree(ctx, ws.UserID, id.UserName, ws.Provider, m.Roles))
-				}
-			}
+		idt, err := p.verifier.Verify(o.ctx(ctx), raw)
+		if err != nil || idt.Claims(&claims) != nil || idt.Subject != subject {
+			o.drop(ctx, ws, "idp_revalidation_failed")
+			return
+		}
+	} else {
+		// no ID token in the refresh response: allowed_groups and the group/role mapping are
+		// re-checked against the userinfo endpoint; if that is not possible, revalidation failed
+		ui, err := p.op.UserInfo(o.ctx(ctx), oauth2.StaticTokenSource(tok))
+		if err != nil || ui.Claims(&claims) != nil || ui.Subject != subject || subject == "" {
+			o.drop(ctx, ws, "idp_revalidation_failed")
+			return
 		}
 	}
+	m := MapClaims(&p.cfg, claims)
+	if !groupsAllowed(&p.cfg, m.IdPGroups) {
+		o.drop(ctx, ws, "no_longer_allowed")
+		return
+	}
+	var id core.Identity
+	_ = json.Unmarshal([]byte(ws.Identity), &id)
+	_ = o.s.st.SyncProviderGroups(ctx, ws.UserID, ws.Provider, m.Groups)
+	_ = o.s.st.SyncIdPRoles(ctx, ws.UserID, ws.Provider, o.staffConflictFree(ctx, ws.UserID, id.UserName, ws.Provider, m.Roles))
 	next := string(rt)
 	if tok.RefreshToken != "" {
 		next = tok.RefreshToken

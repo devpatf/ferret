@@ -64,3 +64,10 @@ func splitIDs(s string) []string {
 	}
 	return out
 }
+
+// IdentitySubject returns the subject of the user's identity at provider.
+func (s *Store) IdentitySubject(ctx context.Context, userID, provider string) (string, error) {
+	var sub string
+	err := s.DB.QueryRowContext(ctx, `SELECT subject FROM identities WHERE user_id=? AND provider=?`, userID, provider).Scan(&sub)
+	return sub, wrapErr(err)
+}

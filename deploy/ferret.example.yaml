@@ -19,6 +19,8 @@ oidc:
     client_id: ferret
     client_secret_file: /run/secrets/oidc_corp
     groups_claim: groups
+    # IdP groups become Ferret groups "corp:<group>"; group_map maps them explicitly instead:
+    # group_map: {db-team: dba}
     role_map:
       ferret-admins: admin
       ferret-auditors: auditor

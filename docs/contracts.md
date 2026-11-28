@@ -310,7 +310,7 @@ re-auth within 10 minutes (`reauth_required` otherwise).
 | GET | `/auth/oidc/{provider}/callback` | → 302 to `return_to` (same-origin path only) |
 | POST | `/auth/oidc/{provider}/backchannel-logout` | logout_token (form) |
 | POST | `/api/v1/auth/logout` | → 204 |
-| POST | `/api/v1/auth/reauth` | `{password?, totp?, webauthn?}` → `Me` (local) ; SSO users use `/auth/oidc/{p}/start?reauth=1` |
+| POST | `/api/v1/auth/reauth` | `{password?, totp?, webauthn?}` → `Me` (local) ; SSO users use `/auth/oidc/{p}/start?reauth=1` (the IdP must return a fresh `auth_time`, otherwise the callback redirects to `/login?error=reauth_not_fresh`) |
 | GET | `/api/v1/me` | → `Me = {user:User, groups:[], roles:[], method, auth_time, csrf_token, mfa:{totp:bool, passkeys:int}, approver: bool, mfa_enrollment_required: bool}` |
 | GET/POST/DELETE | `/api/v1/me/keys[/{id}]` | POST `{public_key, comment, expires_at?, sso_freshness_days?}` → SSHKey |
 | GET | `/api/v1/me/mfa` | → `[{id, kind, name, created_at, last_used_at}]` |
@@ -378,7 +378,7 @@ to `/login?error=…`) so that no SSO user can be provisioned before the first l
 | POST | `/api/v1/targets/{id}/pin` | `{fingerprint}` (must equal the last test result) |
 | CRUD | `/api/v1/users[/{id}]`, PUT `/api/v1/users/{id}/roles` `{roles:[]}`, POST `/api/v1/users/{id}/disable` \| `/enable` | User + `roles, groups`; POST/PATCH `{name, email, display_name, password?, break_glass?}`; DELETE **R**; disable revokes certs, kills SSH and web sessions, deletes API tokens; a password change ends the user's web sessions (except the caller's own) and API tokens; **privileged changes** (below) |
 | CRUD | `/api/v1/groups[/{id}]`, PUT `/members` `{user_ids}`, PUT `/roles` `{roles}` | Group = `{id, name, source, idp_ref, members:[user ids], roles:[], managed_by}`; IdP groups are read-only (409); **privileged changes** (below) |
-| GET | `/api/v1/identity-providers`, `/api/v1/identity-providers/{id}/preview?user=` | read-only (from config) |
+| GET | `/api/v1/identity-providers`, `/api/v1/identity-providers/{id}/preview?user=` | read-only (from config); preview mapping additionally has `email_verified` |
 | CRUD | `/api/v1/policies[/{id}]` | core.Policy; validated by `policy.Validate` |
 | POST | `/api/v1/policies/simulate` | `{user, target, login, action, forward_dest?, source_ip?, at?}` → core.Decision (with trace) |
 | GET/PATCH | `/api/v1/settings` | GET → `{key: value, …}` for every key of §6 (secrets as `"secret_set": true`); PATCH `{key: value, …}` (+ optional `"_reason"`) → 200 settings, or `202 {proposal, proposals:[…]}` when gated keys need dual control (other keys are applied). Re-auth is per key (§6), not per endpoint: if any changed key needs it the whole request answers `403 reauth_required` and nothing is applied |
@@ -403,6 +403,13 @@ Changing one's **own** password via PATCH `/users/{self}` needs a re-auth (**R**
 **Different person:** a proposal can only be approved by an admin/auditor who is not the proposer, was
 not created by the proposer and was never granted a staff role by the proposer – and vice versa (the
 proposer was not created/promoted by the approver) – and is not one of the accounts the change is about.
+
+**IdP groups** are namespaced by the provider: an IdP group `db-team` of provider `corp` becomes the Ferret
+group `corp:db-team` (source `idp`; also in `Me.groups` and for policy subjects), unless the provider's
+`group_map` maps it explicitly (then the mapped name is used and unmapped groups are ignored).
+`allowed_groups` and `role_map` keep using the raw IdP group names. When a token refresh returns no ID
+token, `allowed_groups` and the mappings are re-checked via the userinfo endpoint; if that fails, the
+session is ended.
 
 Objects with `managed_by: "file"` (created by `ferret apply`) can only be changed with a bearer token
 that sends `managed_by: "file"` (body; for DELETE the query `?managed_by=file`); cookie sessions get

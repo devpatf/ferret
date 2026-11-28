@@ -48,6 +48,10 @@ type IdP struct {
 	AuthTime time.Time
 	// OmitAuthTime leaves the auth_time claim out of issued ID tokens.
 	OmitAuthTime bool
+	// RefreshWithoutIDToken answers refresh grants without an id_token.
+	RefreshWithoutIDToken bool
+	// UserInfo is returned by the userinfo endpoint (nil = 401).
+	UserInfo map[string]any
 	// NonceOverride replaces the nonce in issued ID tokens (to test nonce validation).
 	NonceOverride string
 	LastAuthorize url.Values
@@ -74,6 +78,7 @@ func NewIdP() *IdP {
 	mux.HandleFunc("/jwks", f.jwks)
 	mux.HandleFunc("/authorize", func(w http.ResponseWriter, r *http.Request) { http.Error(w, "use IdP.Authorize in tests", 400) })
 	mux.HandleFunc("/token", f.token)
+	mux.HandleFunc("/userinfo", f.userinfo)
 	f.Server = httptest.NewServer(mux)
 	return f
 }
@@ -92,6 +97,7 @@ func (f *IdP) discovery(w http.ResponseWriter, r *http.Request) {
 	iss := f.Issuer()
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"issuer": iss, "authorization_endpoint": iss + "/authorize", "token_endpoint": iss + "/token", "jwks_uri": iss + "/jwks",
+		"userinfo_endpoint":        iss + "/userinfo",
 		"response_types_supported": []string{"code"}, "subject_types_supported": []string{"public"},
 		"id_token_signing_alg_values_supported": []string{"RS256"}, "code_challenge_methods_supported": []string{"S256"},
 		"backchannel_logout_supported": true, "backchannel_logout_session_supported": true,
@@ -182,10 +188,29 @@ func (f *IdP) token(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		delete(f.refresh, r.PostForm.Get("refresh_token"))
+		if f.RefreshWithoutIDToken {
+			rt := randString()
+			f.refresh[rt] = claims
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": randString(), "token_type": "Bearer", "expires_in": 3600, "refresh_token": rt})
+			return
+		}
 		f.issue(w, claims, "")
 	default:
 		oauthErr(w, "unsupported_grant_type")
 	}
+}
+
+func (f *IdP) userinfo(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	ui := f.UserInfo
+	f.mu.Unlock()
+	if ui == nil || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(ui)
 }
 
 func oauthErr(w http.ResponseWriter, code string) {

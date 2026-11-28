@@ -348,7 +348,7 @@ func TestOIDCLoginMappingAndLogout(t *testing.T) {
 	var me map[string]any
 	r := c.do("GET", "/api/v1/me", nil)
 	r.json(&me)
-	if r.Code != 200 || me["method"] != core.AuthOIDC || !contains(toStrings(me["groups"]), "db-team") || !contains(toStrings(me["roles"]), core.RoleAuditor) {
+	if r.Code != 200 || me["method"] != core.AuthOIDC || !contains(toStrings(me["groups"]), "corp:db-team") || !contains(toStrings(me["roles"]), core.RoleAuditor) {
 		t.Fatalf("me: %d %v", r.Code, me)
 	}
 	u := mustUser(h, "alice")
