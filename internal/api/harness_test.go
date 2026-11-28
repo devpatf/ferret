@@ -267,6 +267,7 @@ type client struct {
 	ip     string
 	origin string
 	noCSRF bool
+	jar    map[string]string // other cookies (e.g. the OIDC binding cookie)
 }
 
 func (h *harness) client() *client { return &client{h: h, ip: "203.0.113.9:40000", origin: origin} }
@@ -310,6 +311,9 @@ func (c *client) do(method, path string, body any) resp {
 	if c.cookie != "" {
 		req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: c.cookie})
 	}
+	for k, v := range c.jar {
+		req.AddCookie(&http.Cookie{Name: k, Value: v})
+	}
 	if c.csrf != "" && !c.noCSRF {
 		req.Header.Set("X-CSRF-Token", c.csrf)
 	}
@@ -325,6 +329,15 @@ func (c *client) do(method, path string, body any) resp {
 			} else {
 				c.cookie = ck.Value
 			}
+			continue
+		}
+		if c.jar == nil {
+			c.jar = map[string]string{}
+		}
+		if ck.MaxAge < 0 {
+			delete(c.jar, ck.Name)
+		} else {
+			c.jar[ck.Name] = ck.Value
 		}
 	}
 	return resp{rec, c.h.t}

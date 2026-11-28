@@ -45,7 +45,9 @@ type IdP struct {
 	// RejectRefresh makes the token endpoint answer refresh grants with invalid_grant.
 	RejectRefresh bool
 	// AuthTime overrides the auth_time claim (zero = now).
-	AuthTime      time.Time
+	AuthTime time.Time
+	// NonceOverride replaces the nonce in issued ID tokens (to test nonce validation).
+	NonceOverride string
 	LastAuthorize url.Values
 	codes         map[string]*authReq
 	refresh       map[string]map[string]any
@@ -202,6 +204,9 @@ func (f *IdP) issue(w http.ResponseWriter, claims map[string]any, nonce string) 
 	}
 	if nonce != "" {
 		c["nonce"] = nonce
+		if f.NonceOverride != "" {
+			c["nonce"] = f.NonceOverride
+		}
 	}
 	rt := randString()
 	f.refresh[rt] = claims

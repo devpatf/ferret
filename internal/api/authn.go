@@ -109,6 +109,10 @@ func (s *Server) guard(a access) func(http.Handler) http.Handler {
 				writeErr(w, http.StatusUnauthorized, CodeUnauthorized, "not logged in")
 				return
 			}
+			if a.tokenOnly && p.token == nil {
+				writeErr(w, http.StatusForbidden, CodeForbidden, "this endpoint requires a CLI token")
+				return
+			}
 			if p.token != nil {
 				if len(a.scopes) == 0 || !hasScope(p.token.Scopes, a.scopes) {
 					writeErr(w, http.StatusForbidden, CodeForbidden, "token scope does not permit this request")

@@ -159,10 +159,11 @@ func (s *Server) Run(ctx context.Context) error {
 
 // access describes who may call a route.
 type access struct {
-	roles  []string // any of; empty = any authenticated principal
-	scopes []string // token scopes accepted; empty = cookie sessions only
-	reauth bool     // requires an authentication within config.ReauthWindow (sessions only)
-	enroll bool     // allowed for MFA-enrollment sessions
+	roles     []string // any of; empty = any authenticated principal
+	scopes    []string // token scopes accepted; empty = cookie sessions only
+	reauth    bool     // requires an authentication within config.ReauthWindow (sessions only)
+	enroll    bool     // allowed for MFA-enrollment sessions
+	tokenOnly bool     // bearer tokens only (CLI certificate renewal)
 }
 
 func (s *Server) routes() http.Handler {
@@ -307,7 +308,7 @@ func (s *Server) routes() http.Handler {
 		g(access{roles: []string{core.RoleAdmin}, reauth: true}).Put("/audit/sinks", s.putSinks)
 
 		g(session).Post("/cli/authorize", s.cliAuthorize)
-		g(access{scopes: []string{"cli"}}).Post("/certs/user", s.certsUser)
+		g(access{scopes: []string{"cli"}, tokenOnly: true}).Post("/certs/user", s.certsUser)
 
 		g(anyUser).Get("/events", s.events)
 
