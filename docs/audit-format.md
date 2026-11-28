@@ -61,7 +61,9 @@ re-serialise from a typed structure.
 ### 2.2 Chain rules
 
 1. `seq` of the first event of a verified range is 1, or the range is anchored by a valid checkpoint
-   at `seq - 1` (§5, §9).
+   at `seq - 1` (§5) **and** the retained chain contains the `audit.retention.pruned` event that removed
+   the prefix (§9). Only a range export (a bundle with `from`/`to`, §7) may start at a checkpoint without
+   such a record.
 2. Each following event has `seq = previous seq + 1` and `prev = previous hash`.
 3. `epoch` never decreases.
 4. `ts` is assigned by the writer and never decreases.
@@ -289,13 +291,20 @@ Inputs: an `audit.db` or a bundle, optionally `K_0`, pinned keys, TSA roots and 
    if a checkpoint exists at this seq its hash and epoch must equal the event's; every
    `audit.checkpoint` event must match an existing checkpoint record.
 4. Start: `seq` 1 with genesis `prev`, or a valid checkpoint at `first seq − 1` whose hash equals the
-   first event's `prev`.
+   first event's `prev`. Unless the input is a range export, a later event `audit.retention.pruned` must
+   then exist with `to_seq = checkpoint_seq = first seq − 1`, `last_hash` = the checkpoint's hash, a
+   `last_day` that is before the UTC day of (`ts` of the pruned event − `retention_days` days) and a
+   checkpoint signed no later than the pruned event (finding `retention_unrecorded`; `--min-retention-days`
+   additionally rejects shorter retention). External checkpoints or segments below the first event are
+   then expected; without a valid retention record they mean the prefix was deleted
+   (`external_mismatch`). A row in `retention_unlock` outside the retention transaction is reported as
+   `retention_unrecorded` as well.
 5. End: a checkpoint beyond the last event, or an external copy beyond it, means truncation. Without
    external copies a truncated tail is undetectable; say so.
 
 Finding codes (`ferret audit verify --json`): `seq_gap`, `seq_order`, `seq_mismatch` (row position ≠ `seq`),
 `hash_mismatch`, `prev_mismatch`, `malformed`, `seal_invalid`, `seal_key_mismatch`, `epoch_regression`,
-`epoch_ahead`, `start_unanchored`, `checkpoint_signature`, `checkpoint_mismatch`, `checkpoint_missing`,
+`epoch_ahead`, `start_unanchored`, `retention_unrecorded`, `checkpoint_signature`, `checkpoint_mismatch`, `checkpoint_missing`,
 `checkpoint_orphan`, `checkpoint_beyond_head`, `key_invalid`, `key_unendorsed`, `key_untrusted`,
 `key_unknown`, `tsa_invalid`, `tsa_anchor`, `truncated`, `external_mismatch`, `external_unprotected`, `uncovered_tail` (warning:
 newest events not yet covered by a checkpoint). Each finding has `severity` (`error`/`warning`), `seq` and a
@@ -314,8 +323,10 @@ transaction (marker row in `retention_unlock`). This protects against bugs, not 
 
 Retention (`retention.audit_days`, default 365) removes whole UTC days only, from the oldest on, and only
 days whose last event is covered by a checkpoint at exactly that seq (written at every day boundary) and
-that all enabled sinks have received. It first records `audit.retention.pruned`. Afterwards verification
-starts at that checkpoint (§8 step 4). Checkpoints are kept forever.
+that all enabled sinks have received. It first records `audit.retention.pruned` (in the same chain, after
+the pruned range, so it is retained). Afterwards verification starts at that checkpoint and requires that
+record (§8 step 4): deleting a prefix without it – for example with the `retention_unlock` marker, which
+anyone with write access to `audit.db` can insert – is detected. Checkpoints are kept forever.
 
 ## 10. Recordings (`ferret-recording/v1`)
 

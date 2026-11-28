@@ -122,6 +122,7 @@ type verifyFlags struct {
 	s3                                      audit.S3Location
 	jsonOut                                 bool
 	latest                                  int
+	minRetention                            int
 }
 
 func firstEnv(keys ...string) string {
@@ -161,13 +162,14 @@ FERRET_SEAL_KEY or --seal-key-file to keep it out of the shell history.`,
 	fl.StringVar(&f.s3.SecretKey, "s3-secret-key", "", "S3 secret key (prefer the environment)")
 	fl.BoolVar(&f.s3.Insecure, "s3-insecure", false, "plain http to the S3 endpoint")
 	fl.IntVar(&f.latest, "against-latest", 0, "compare only the newest N WORM checkpoints (0 = all)")
+	fl.IntVar(&f.minRetention, "min-retention-days", 0, "reject retention records that pruned with fewer days")
 	fl.BoolVar(&f.jsonOut, "json", false, "print the report as JSON")
 	return c
 }
 
 func runVerify(cmd *cobra.Command, input string, f *verifyFlags) error {
 	ctx := cmd.Context()
-	opts := audit.VerifyOptions{TrustedKeys: f.trustKeys, CollectRecordings: true}
+	opts := audit.VerifyOptions{TrustedKeys: f.trustKeys, CollectRecordings: true, MinRetentionDays: f.minRetention}
 	sk := f.sealKey
 	if sk == "" && f.sealKeyFile != "" {
 		b, err := os.ReadFile(f.sealKeyFile)

@@ -26,6 +26,7 @@ const (
 	FindEpochRegression     = "epoch_regression"
 	FindEpochAhead          = "epoch_ahead"
 	FindStartUnanchored     = "start_unanchored"
+	FindRetentionUnrecorded = "retention_unrecorded"
 	FindCheckpointSig       = "checkpoint_signature"
 	FindCheckpointMismatch  = "checkpoint_mismatch"
 	FindCheckpointMissing   = "checkpoint_missing"
@@ -163,6 +164,11 @@ type VerifyOptions struct {
 	ExternalFindings []Finding
 	// ExternalNotes are added to the report's notes.
 	ExternalNotes []string
+	// RangeStart marks the input as a range export (a bundle with --from/--to) whose start may
+	// lie anywhere: events before the first one need no audit.retention.pruned record.
+	RangeStart bool
+	// MinRetentionDays, if set, rejects a retention record that pruned with fewer days.
+	MinRetentionDays int
 	// CollectRecordings fills Report.Recordings from recording.sealed events.
 	CollectRecordings bool
 	// MaxFindings limits the number of reported findings (default 200).
@@ -428,6 +434,15 @@ func verifyChain(ctx context.Context, src chainSource, opts VerifyOptions) (*Rep
 	var lastCovered int64
 	var lastType string
 	cpSigs := map[int64]string{} // seq → signature of checkpoints seen (to match audit.checkpoint events)
+	var need *pruneReq           // retention record required for a missing prefix
+	var extBelow int64           // external checkpoints/events below the first retained event
+	if u, ok := src.(retentionMarker); ok {
+		if on, err := u.retentionUnlocked(ctx); err != nil {
+			return nil, err
+		} else if on {
+			rep.add(FindingError, FindRetentionUnrecorded, 0, "the retention_unlock marker is present outside the retention transaction: events can be deleted (tampering)")
+		}
+	}
 
 	for re, err := range src.events(ctx, after) {
 		if err != nil {
@@ -484,7 +499,13 @@ func verifyChain(ctx context.Context, src chainSource, opts VerifyOptions) (*Rep
 				prevHash = GenesisPrev
 			case anchor != nil && anchor.ok:
 				prevHash = anchor.rec.Hash
-				rep.Notes = append(rep.Notes, fmt.Sprintf("chain starts at seq %d, anchored by the checkpoint at seq %d (older events pruned or not exported)", ev.Seq, anchor.rec.Seq))
+				if opts.RangeStart {
+					rep.Notes = append(rep.Notes, fmt.Sprintf("chain starts at seq %d, anchored by the checkpoint at seq %d (range export: older events not exported)", ev.Seq, anchor.rec.Seq))
+				} else {
+					// A missing prefix is only legitimate if retention recorded its removal.
+					need = &pruneReq{seq: anchor.rec.Seq, hash: anchor.rec.Hash}
+					need.cpTS, _ = time.Parse(time.RFC3339Nano, anchor.rec.TS)
+				}
 			default:
 				rep.add(FindingError, FindStartUnanchored, ev.Seq, "first event is not seq 1 and no valid checkpoint at seq %d anchors it", ev.Seq-1)
 				prevHash = ev.Prev
@@ -565,6 +586,13 @@ func verifyChain(ctx context.Context, src chainSource, opts VerifyOptions) (*Rep
 		for extIdx < len(ext) && ext[extIdx].Seq <= ev.Seq {
 			x := ext[extIdx]
 			extIdx++
+			if x.Seq < rep.FirstSeq {
+				if x.Seq == rep.FirstSeq-1 && anchor != nil && !hexEqual(x.Hash, anchor.rec.Hash) {
+					rep.add(FindingError, FindExternalMismatch, x.Seq, "the checkpoint anchoring the start differs from the external checkpoint in %s", x.Source)
+				}
+				extBelow++
+				continue
+			}
 			if x.Seq == ev.Seq && !hexEqual(x.Hash, storedHash) {
 				rep.add(FindingError, FindExternalMismatch, ev.Seq, "differs from the external checkpoint in %s (rewritten history)", x.Source)
 			}
@@ -586,6 +614,11 @@ func verifyChain(ctx context.Context, src chainSource, opts VerifyOptions) (*Rep
 				rep.add(FindingError, FindCheckpointMismatch, ev.Seq, "announced checkpoint %d differs from the stored one", int64(cs))
 			}
 			delete(cpSigs, int64(cs))
+		case TAuditPruned:
+			if need != nil && !need.done && int64(numField(ev.Data["to_seq"])) == need.seq {
+				need.done = true
+				need.ok = checkPruneRecord(rep, &ev, need, &opts)
+			}
 		case TRecSealed:
 			if rep.Recordings != nil && ev.Subject != nil {
 				head, _ := ev.Data["head"].(string)
@@ -600,6 +633,25 @@ func verifyChain(ctx context.Context, src chainSource, opts VerifyOptions) (*Rep
 		rep.Head = ChainPos{Seq: ev.Seq, Hash: storedHash, TS: ts}
 		if ev.Seq >= expected {
 			expected = ev.Seq + 1
+		}
+	}
+	if need != nil && !need.done {
+		rep.add(FindingError, FindRetentionUnrecorded, rep.FirstSeq,
+			"events before seq %d are missing and no audit.retention.pruned event records their removal up to seq %d (prefix deleted outside retention)",
+			rep.FirstSeq, need.seq)
+	}
+	if rep.FirstSeq > 1 && !opts.RangeStart && opts.After == nil && (need == nil || !need.ok) {
+		for seq, x := range opts.ExternalEvents {
+			if seq < rep.FirstSeq {
+				extBelow++
+				if seq == rep.FirstSeq-1 && anchor != nil && !hexEqual(x.Hash, anchor.rec.Hash) {
+					rep.add(FindingError, FindExternalMismatch, seq, "the checkpoint anchoring the start differs from the event in the WORM segment %s", x.Object)
+				}
+			}
+		}
+		if extBelow > 0 || (opts.ExternalMinSeq > 0 && opts.ExternalMinSeq < rep.FirstSeq) {
+			rep.add(FindingError, FindExternalMismatch, rep.FirstSeq,
+				"the external copy holds events before seq %d that are missing locally without a valid retention record (prefix deleted)", rep.FirstSeq)
 		}
 	}
 	// Remaining checkpoints are beyond the last event: the tail was cut off.
@@ -640,4 +692,62 @@ func verifyChain(ctx context.Context, src chainSource, opts VerifyOptions) (*Rep
 		rep.Notes = append(rep.Notes, fmt.Sprintf("%d further findings suppressed", rep.suppressed))
 	}
 	return rep, nil
+}
+
+// pruneReq is the retention record a chain that does not start at seq 1 needs.
+type pruneReq struct {
+	seq      int64     // last pruned seq (= anchoring checkpoint)
+	hash     string    // its hash
+	cpTS     time.Time // signing time of the anchoring checkpoint
+	done, ok bool
+}
+
+// retentionMarker is implemented by sources that can see the retention_unlock marker.
+type retentionMarker interface {
+	retentionUnlocked(ctx context.Context) (bool, error)
+}
+
+func numField(v any) float64 {
+	switch x := v.(type) {
+	case float64:
+		return x
+	case int:
+		return float64(x)
+	case int64:
+		return float64(x)
+	case json.Number:
+		f, _ := x.Float64()
+		return f
+	}
+	return 0
+}
+
+// checkPruneRecord checks the audit.retention.pruned event that justifies a missing prefix
+// (docs/audit-format.md §9): it must name the anchoring checkpoint and its hash, and the pruned
+// days must have been older than retention_days at the time of the event.
+func checkPruneRecord(rep *Report, ev *eventFields, need *pruneReq, opts *VerifyOptions) bool {
+	lastHash, _ := ev.Data["last_hash"].(string)
+	lastDay, _ := ev.Data["last_day"].(string)
+	days := int(numField(ev.Data["retention_days"]))
+	cpSeq := int64(numField(ev.Data["checkpoint_seq"]))
+	ts, err := time.Parse(time.RFC3339Nano, ev.TS)
+	switch {
+	case !hexEqual(lastHash, need.hash) || cpSeq != need.seq:
+		rep.add(FindingError, FindRetentionUnrecorded, ev.Seq,
+			"audit.retention.pruned (up to seq %d) does not match the checkpoint that anchors the start (hash or checkpoint differ)", need.seq)
+	case err != nil || days < 1 || lastDay == "" || lastDay >= dayOf(ts.AddDate(0, 0, -days)):
+		rep.add(FindingError, FindRetentionUnrecorded, ev.Seq,
+			"audit.retention.pruned is implausible: last pruned day %q is not older than retention_days %d before %s", lastDay, days, ev.TS)
+	case !need.cpTS.IsZero() && need.cpTS.After(ts):
+		rep.add(FindingError, FindRetentionUnrecorded, ev.Seq,
+			"audit.retention.pruned at %s precedes the anchoring checkpoint signed at %s", ev.TS, need.cpTS.Format(time.RFC3339))
+	case opts.MinRetentionDays > 0 && days < opts.MinRetentionDays:
+		rep.add(FindingError, FindRetentionUnrecorded, ev.Seq,
+			"events up to seq %d were pruned with retention_days %d, less than the required %d", need.seq, days, opts.MinRetentionDays)
+	default:
+		rep.Notes = append(rep.Notes, fmt.Sprintf("chain starts at seq %d: events up to seq %d (days up to %s) were removed by retention (retention_days %d, recorded at seq %d)",
+			need.seq+1, need.seq, lastDay, days, ev.Seq))
+		return true
+	}
+	return false
 }

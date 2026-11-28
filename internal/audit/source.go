@@ -98,6 +98,12 @@ func (s *dbSource) checkpoints(ctx context.Context, from int64) iter.Seq2[*check
 	}
 }
 
+func (s *dbSource) retentionUnlocked(ctx context.Context) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM retention_unlock`).Scan(&n)
+	return n > 0, err
+}
+
 // dirSource reads an extracted export bundle (docs/audit-format.md §7).
 type dirSource struct {
 	dir      string
@@ -305,6 +311,10 @@ func VerifyBundleDir(ctx context.Context, dir string, opts VerifyOptions) (*Repo
 	m, err := readBundleManifest(dir)
 	if err != nil {
 		return nil, nil, err
+	}
+	// A range export starts wherever the requested range begins; its prefix is out of scope.
+	if m.From != nil || m.To != nil {
+		opts.RangeStart = true
 	}
 	rep, err := verifyChain(ctx, &dirSource{dir: dir, manifest: m}, opts)
 	return rep, m, err

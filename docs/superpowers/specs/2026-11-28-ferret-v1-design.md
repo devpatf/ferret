@@ -286,7 +286,7 @@ recording:
 | Angreifer | Was er tun will | Schutz |
 |---|---|---|
 | Admin über UI/API | eigene Spuren löschen, Retention verkürzen, Senke abschalten | Es gibt keine API zum Ändern oder Löschen. Integritätsrelevante Einstellungen erzeugen Ereignisse hoher Schwere und Benachrichtigungen, optional mit Vier-Augen-Pflicht (§9.7) |
-| Jemand mit Dateizugriff auf `audit.db` | Ereignis ändern, löschen, umsortieren | Die Hash-Kette bricht, die Hintergrundverifikation meldet es |
+| Jemand mit Dateizugriff auf `audit.db` | Ereignis ändern, löschen, umsortieren, den Anfang der Kette löschen | Die Hash-Kette bricht, die Hintergrundverifikation meldet es. Ein fehlender Anfang gilt nur mit passendem `audit.retention.pruned` als Retention (§9.6) |
 | Root auf dem Bastion (zum Zeitpunkt T kompromittiert) | Vergangenheit vor T umschreiben und die Kette neu berechnen | **Forward-Secure Sealing:** Schlüssel vor T sind gelöscht, alte Siegel lassen sich nicht fälschen. Zusätzlich liegen **externe Checkpoints** und Senken außerhalb seiner Reichweite |
 | Root auf dem Bastion | das Ende der Kette abschneiden (Tail-Truncation), die WORM-Kopie überschreiben oder verstecken | Lässt sich lokal grundsätzlich nicht erkennen. Erkannt wird es nur über externe Senken und Checkpoints. Darum ist die Spiegelung **sofort** und nicht nur täglich. Root kennt die S3-Zugangsdaten (Master-Key): Object Lock schützt nur Versionen, ein PUT auf denselben Key oder ein Delete-Marker verdeckt das Original. Ferret schreibt jedes Objekt genau einmal (`If-None-Match: *`), `verify --against` liest **alle Versionen**, nimmt je Key die älteste, meldet Überschreiben und Delete-Marker und vergleicht jedes Ereignis der Segmente byte-genau mit der lokalen Kette. Voraussetzung: Bucket mit Versionierung und Object Lock COMPLIANCE, Bastion-Zugangsdaten ohne Lösch- und Bypass-Rechte (`docs/worm-s3.md`) |
 | Root auf dem Bastion | ab T Ereignisse unterdrücken | Lässt sich nicht verhindern. Die Lücke wird aber sichtbar: Senken-Heartbeats (§9.5) bleiben aus, das löst einen externen Alarm aus |
@@ -378,7 +378,10 @@ Die Idee stammt von `systemd-journald` FSS, umgesetzt mit einer einfachen Schlü
   älter als die Aufbewahrungsfrist. Davor schreibt er ein Ereignis `audit.retention.pruned` mit dem Bereich `seq` und
   dem letzten Hash.
 - Die Verifikation beginnt dann am ältesten erhaltenen Checkpoint. Dessen Hash ist der `prev` des ersten erhaltenen
-  Ereignisses. Checkpoints selbst werden nie gelöscht, sie sind klein.
+  Ereignisses. Zusätzlich muss das passende `audit.retention.pruned` (Bereich bis genau zu diesem Checkpoint, gleicher
+  Hash, plausibel zur Frist) in der erhaltenen Kette stehen. Fehlt es, wurde der Anfang der Kette außerhalb der
+  Retention gelöscht (`retention_unrecorded`), auch wenn ein gültiger Checkpoint ihn verankert. Checkpoints selbst
+  werden nie gelöscht, sie sind klein.
 - Lokal setzen SQLite-Trigger `UPDATE` und `DELETE` auf Ereignistabellen außer Kraft (`RAISE(ABORT)`), außer im
   Retention-Pfad, der eine eigene Verbindung mit gesetztem Pragma-Flag nutzt. Das ist nur Defense in Depth und schützt
   vor Fehlern, nicht vor Root.
