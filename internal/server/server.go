@@ -168,6 +168,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	}
 	registry := sessions.NewRegistry()
 	engine := policy.New(st)
+	engine.ReservedLogins = cfg.ReservedLogins
 
 	authSvc, err := auth.New(auth.Options{Config: cfg, Store: st, Box: box, Audit: alog, Notifier: notifier, Logger: logger.With("component", "auth")})
 	if err != nil {

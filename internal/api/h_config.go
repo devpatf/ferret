@@ -424,6 +424,9 @@ type userInput struct {
 	Password    *string `json:"password"`
 	BreakGlass  *bool   `json:"break_glass"`
 	Source      string  `json:"source"` // "local" (default) or "oidc:<provider>" (pre-provisioning)
+	// Subject is the IdP subject ("sub") of a pre-provisioned SSO user; the first SSO login with
+	// that subject is linked to the account.
+	Subject string `json:"subject"`
 }
 
 func (s *Server) applyUserInput(r *http.Request, u *core.User, in *userInput, creating bool) error {
@@ -502,12 +505,25 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 		}
 		u.Source = in.Source
 	}
+	if in.Subject != "" {
+		if u.Source == core.SourceLocal || len(in.Subject) > 255 {
+			s.fail(w, r, badRequest("subject is only valid for SSO users (max 255 characters)"))
+			return
+		}
+		if _, err := s.st.UserIDByIdentity(r.Context(), strings.TrimPrefix(u.Source, core.SourceOIDCPrefix), in.Subject); err == nil {
+			s.fail(w, r, fmt.Errorf("%w: this subject is already linked to a user", auth.ErrConflict))
+			return
+		}
+	}
 	if err := s.applyUserInput(r, u, &in, true); err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	if err := s.emit(r, audit.Event{Type: audit.TUserChanged, Severity: audit.SevNotice, Subject: userSubject(u),
-		Data: map[string]any{"action": "create", "diff": Diff(nil, userAudit(u))}}); err != nil {
+	data := map[string]any{"action": "create", "diff": Diff(nil, userAudit(u))}
+	if in.Subject != "" {
+		data["subject"] = in.Subject
+	}
+	if err := s.emit(r, audit.Event{Type: audit.TUserChanged, Severity: audit.SevNotice, Subject: userSubject(u), Data: data}); err != nil {
 		s.fail(w, r, err)
 		return
 	}
@@ -516,6 +532,12 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.st.SetUserCreatedBy(r.Context(), u.ID, pr(r).id.UserID)
+	if in.Subject != "" {
+		if err := s.st.UpsertIdentity(r.Context(), u.ID, strings.TrimPrefix(u.Source, core.SourceOIDCPrefix), in.Subject, map[string]any{"sub": in.Subject}); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
 	_ = s.st.BindRole(r.Context(), core.RoleUser, "user", u.ID)
 	if u.BreakGlass {
 		s.notifyAuditors(r, audit.TUserChanged, "Break-glass account created", fmt.Sprintf("%s created the break-glass account %s.", pr(r).id.UserName, u.Name))

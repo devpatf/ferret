@@ -592,3 +592,67 @@ func TestSecLoginApprovalSSOFreshness(t *testing.T) {
 		ap.Cancel(la.ID)
 	}
 }
+
+// M3: a pre-provisioned SSO user is not linked to whoever arrives with the same name or the local
+// part of an unverified e-mail address; linking works by subject or verified exact e-mail.
+func TestSecOIDCPreProvisionedLinking(t *testing.T) {
+	idp := authtest.NewIdP()
+	defer idp.Server.Close()
+	h := oidcHarness(t, idp)
+	h.user("root", core.RoleAdmin)
+	root := h.login("root")
+	if r := root.do("POST", "/api/v1/users", map[string]any{"name": "alice", "source": "oidc:corp"}); r.Code != 201 {
+		t.Fatalf("pre-provision: %d %s", r.Code, r.Body)
+	}
+	if r := root.do("PUT", "/api/v1/users/alice/roles", map[string]any{"roles": []string{"user", "auditor"}}); r.Code != 200 {
+		t.Fatalf("roles: %d %s", r.Code, r.Body)
+	}
+	alice := mustUser(h, "alice")
+	attempts := []map[string]any{
+		{"sub": "sub-mallory", "email": "alice@evil.example", "email_verified": false, "groups": []any{"db-team"}},
+		{"sub": "sub-mallory", "email": "alice@evil.example", "groups": []any{"db-team"}},
+		{"sub": "sub-mallory", "preferred_username": "alice", "email": "alice@evil.example", "email_verified": true, "groups": []any{"db-team"}},
+	}
+	for i, claims := range attempts {
+		idp.SetClaims(claims)
+		c := h.client()
+		loc, _ := ssoLogin(t, h, idp, c, "")
+		if !strings.HasPrefix(loc, "/login?error=") {
+			t.Fatalf("attempt %d: logged in: %s", i, loc)
+		}
+		if has, _ := h.st.HasIdentity(context.Background(), alice.ID, "corp"); has {
+			t.Fatalf("attempt %d: attacker linked to the pre-provisioned account", i)
+		}
+	}
+
+	// pre-provisioned with the subject: linked on first login
+	if r := root.do("POST", "/api/v1/users", map[string]any{"name": "dave", "source": "oidc:corp", "subject": "sub-dave"}); r.Code != 201 {
+		t.Fatalf("pre-provision with subject: %d %s", r.Code, r.Body)
+	}
+	if r := root.do("POST", "/api/v1/users", map[string]any{"name": "dave2", "source": "oidc:corp", "subject": "sub-dave"}); r.Code != 409 {
+		t.Fatalf("subject linked twice: %d %s", r.Code, r.Body)
+	}
+	idp.SetClaims(map[string]any{"sub": "sub-dave", "preferred_username": "dave.other", "groups": []any{"db-team"}})
+	c := h.client()
+	if loc, _ := ssoLogin(t, h, idp, c, ""); strings.HasPrefix(loc, "/login?error=") {
+		t.Fatalf("login by subject: %s", loc)
+	}
+	var me map[string]any
+	c.do("GET", "/api/v1/me", nil).json(&me)
+	if me["user"].(map[string]any)["name"] != "dave" {
+		t.Fatalf("subject not linked: %v", me["user"])
+	}
+
+	// pre-provisioned with an expected e-mail: linked only for that verified address
+	if r := root.do("POST", "/api/v1/users", map[string]any{"name": "erin", "source": "oidc:corp", "email": "erin@example.com"}); r.Code != 201 {
+		t.Fatalf("pre-provision with email: %d %s", r.Code, r.Body)
+	}
+	idp.SetClaims(map[string]any{"sub": "sub-erin", "preferred_username": "erin", "email": "erin@example.com", "email_verified": true, "groups": []any{"db-team"}})
+	c = h.client()
+	if loc, _ := ssoLogin(t, h, idp, c, ""); strings.HasPrefix(loc, "/login?error=") {
+		t.Fatalf("login by verified email: %s", loc)
+	}
+	if has, _ := h.st.HasIdentity(context.Background(), mustUser(h, "erin").ID, "corp"); !has {
+		t.Fatal("verified email not linked")
+	}
+}

@@ -309,3 +309,38 @@ func TestValidate(t *testing.T) {
 		t.Fatal("invalid policy accepted")
 	}
 }
+
+// M3: "$user" never expands to a reserved login (an IdP account named root must not get root).
+func TestDollarUserReservedLogins(t *testing.T) {
+	src := &fakeSrc{pols: []*core.Policy{basePolicy()}}
+	root := &core.Identity{UserID: "u9", UserName: "root", Groups: []string{"db-team"}}
+	admin := &core.Identity{UserID: "u8", UserName: "Admin", Groups: []string{"db-team"}}
+	if d := eval(t, src, root, db01, "root", core.ActionShell, "", monday); d.Allowed {
+		t.Fatal("$user expanded to root")
+	}
+	if d := eval(t, src, admin, db01, "Admin", core.ActionShell, "", monday); d.Allowed {
+		t.Fatal("$user expanded to a reserved login (case-insensitive)")
+	}
+	if d := eval(t, src, root, db01, "postgres", core.ActionShell, "", monday); !d.Allowed {
+		t.Fatal("explicit logins must still work")
+	}
+	e := New(src)
+	if l, _ := e.Logins(context.Background(), root, db01); len(l) != 1 || l[0] != "postgres" {
+		t.Fatalf("Logins lists a reserved $user login: %v", l)
+	}
+	e.ReservedLogins = []string{"svc"}
+	if d, _ := e.Authorize(context.Background(), core.AccessQuery{Identity: root, Target: db01, Login: "root", Action: core.ActionShell, Time: monday}); !d.Allowed {
+		t.Fatal("configured list replaces the default")
+	}
+	svc := &core.Identity{UserID: "u7", UserName: "svc", Groups: []string{"db-team"}}
+	if d, _ := e.Authorize(context.Background(), core.AccessQuery{Identity: svc, Target: db01, Login: "svc", Action: core.ActionShell, Time: monday}); d.Allowed {
+		t.Fatal("configured reserved login expanded")
+	}
+	// deny rules still match $user for reserved names
+	deny := &core.Policy{Name: "no-self", Priority: 1, Effect: core.EffectDeny, Enabled: true, Subjects: core.Subjects{Groups: []string{"db-team"}}, Logins: []string{"$user"}}
+	src.pols = append(src.pols, deny, &core.Policy{Name: "explicit-root", Priority: 5, Effect: core.EffectAllow, Enabled: true,
+		Subjects: core.Subjects{Groups: []string{"db-team"}}, Logins: []string{"root"}, Permissions: core.Permissions{Shell: true}})
+	if d := eval(t, src, root, db01, "root", core.ActionShell, "", monday); d.Allowed {
+		t.Fatal("deny $user must match reserved names")
+	}
+}

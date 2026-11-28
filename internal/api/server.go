@@ -99,6 +99,7 @@ func New(o Options) (*Server, error) {
 	}
 	if o.Policy == nil {
 		o.Policy = policy.New(o.Store)
+		o.Policy.ReservedLogins = o.Config.ReservedLogins
 	}
 	if o.Approvals == nil {
 		o.Approvals = auth.NewApprovals(o.Auth)

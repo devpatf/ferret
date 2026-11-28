@@ -220,14 +220,15 @@ type CallbackResult struct {
 
 // Mapping is the result of applying a provider's claim mapping.
 type Mapping struct {
-	Username     string   `json:"username"`
-	Email        string   `json:"email,omitempty"`
-	DisplayName  string   `json:"display_name,omitempty"`
-	IdPGroups    []string `json:"idp_groups"`
-	Groups       []string `json:"groups"`
-	Roles        []string `json:"roles"`
-	Allowed      bool     `json:"allowed"`
-	DeniedReason string   `json:"denied_reason,omitempty"`
+	Username      string   `json:"username"`
+	Email         string   `json:"email,omitempty"`
+	EmailVerified bool     `json:"email_verified"`
+	DisplayName   string   `json:"display_name,omitempty"`
+	IdPGroups     []string `json:"idp_groups"`
+	Groups        []string `json:"groups"`
+	Roles         []string `json:"roles"`
+	Allowed       bool     `json:"allowed"`
+	DeniedReason  string   `json:"denied_reason,omitempty"`
 }
 
 var usernameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
@@ -235,13 +236,18 @@ var usernameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 // MapClaims applies username/groups/role mapping and allowed_groups to claims.
 func MapClaims(pc *config.OIDCProvider, claims map[string]any) *Mapping {
 	m := &Mapping{IdPGroups: []string{}, Groups: []string{}, Roles: []string{}}
-	m.Username = claimString(claims, pc.UsernameClaim)
-	if m.Username == "" {
-		if e := claimString(claims, "email"); e != "" {
-			m.Username, _, _ = strings.Cut(e, "@")
-		}
-	}
 	m.Email = claimString(claims, "email")
+	switch v := claims["email_verified"].(type) {
+	case bool:
+		m.EmailVerified = v
+	case string:
+		m.EmailVerified = strings.EqualFold(v, "true")
+	}
+	m.Username = claimString(claims, pc.UsernameClaim)
+	if m.Username == "" && m.Email != "" && m.EmailVerified {
+		// only a verified address may name the account (an unverified one is attacker-chosen)
+		m.Username, _, _ = strings.Cut(m.Email, "@")
+	}
 	m.DisplayName = claimString(claims, "name")
 	m.IdPGroups = claimStrings(claimPath(claims, pc.GroupsClaim))
 	seenG, seenR := map[string]bool{}, map[string]bool{}
@@ -510,10 +516,13 @@ func (o *OIDC) resolveUser(ctx context.Context, pc *config.OIDCProvider, subject
 		return nil, false, fmt.Errorf("%w: %s", ErrForbidden, m.DeniedReason)
 	}
 	source := core.SourceOIDCPrefix + pc.ID
-	// a user pre-created by an admin for this provider (same name, no identity yet) is linked
+	// A user pre-created by an admin for this provider is normally linked by its subject (stored at
+	// pre-provisioning, found above). Without a stored subject it is linked only if the admin gave an
+	// e-mail address and the IdP asserts exactly that address as verified – never by name alone
+	// (whoever registers the name at the IdP first would get the account and its roles).
 	if ex, err := o.s.st.GetUserByName(ctx, m.Username); err == nil {
 		has, _ := o.s.st.HasIdentity(ctx, ex.ID, pc.ID)
-		if ex.Source == source && !has {
+		if ex.Source == source && !has && ex.Email != "" && m.EmailVerified && ex.Email == m.Email {
 			return ex, false, nil
 		}
 		// never link to a local account or another provider's account by name (account takeover)

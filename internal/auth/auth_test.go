@@ -117,9 +117,16 @@ func TestMapClaims(t *testing.T) {
 	if m.Allowed {
 		t.Fatal("allowed_groups ignored")
 	}
-	m = MapClaims(&config.OIDCProvider{UsernameClaim: "preferred_username", GroupsClaim: "groups"}, map[string]any{"email": "carol@example.com", "groups": "a, b"})
+	m = MapClaims(&config.OIDCProvider{UsernameClaim: "preferred_username", GroupsClaim: "groups"}, map[string]any{"email": "carol@example.com", "email_verified": true, "groups": "a, b"})
 	if m.Username != "carol" || strings.Join(m.Groups, ",") != "a,b" {
 		t.Fatalf("fallbacks: %+v", m)
+	}
+	// M3: an unverified address never names the account
+	for _, v := range []any{false, "false", nil} {
+		m = MapClaims(&config.OIDCProvider{UsernameClaim: "preferred_username"}, map[string]any{"email": "alice@evil.example", "email_verified": v})
+		if m.Username != "" || m.Allowed {
+			t.Fatalf("username from unverified email (%v): %+v", v, m)
+		}
 	}
 	m = MapClaims(&config.OIDCProvider{UsernameClaim: "preferred_username"}, map[string]any{"preferred_username": "../../root"})
 	if m.Allowed {

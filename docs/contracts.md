@@ -414,7 +414,12 @@ Role details (implementation, see `docs/openapi.yaml`): `GET /settings`, `/ca`, 
 auditors). `/sessions/{id}/live` follows the same rule as recordings (auditors; admins only with
 `security.admins_view_recordings`). `POST /requests/{id}/decide` is only for the policy's approvers (admins
 see all requests but decide only if they are approvers). `POST /users` accepts `source: "oidc:<provider>"` to
-pre-provision an SSO user. `PUT /audit/sinks?reason=` and PATCH `/settings` `_reason` are stored with
+pre-provision an SSO user, optionally with `subject: "<IdP sub>"`. A pre-provisioned user is linked to
+the first SSO login with that subject; without a subject only if the admin set `email` and the IdP
+asserts exactly that address with `email_verified: true` – never by name alone (otherwise the login is
+rejected as a name conflict). The local part of `email` is used as the user name (when the username
+claim is missing) only if `email_verified` is true. Policies: `$user` never expands to a reserved login
+(config `reserved_logins`, default `root, toor, admin, administrator`). `PUT /audit/sinks?reason=` and PATCH `/settings` `_reason` are stored with
 dual-control proposals. `GET /readyz` → `{ready, db, audit_delivery}`.
 
 ### CLI login
