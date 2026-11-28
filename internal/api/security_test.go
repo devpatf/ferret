@@ -1,0 +1,97 @@
+package api
+
+// Regression tests for the security review (each ports a proof of concept and asserts that the
+// attack now fails).
+
+import (
+	"context"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/devpatf/ferret/internal/auth"
+	"github.com/devpatf/ferret/internal/auth/authtest"
+	"github.com/devpatf/ferret/internal/core"
+)
+
+// H1: an OIDC user registers a passkey and tries to keep logging in with it after the IdP
+// back-channel-logged them out. The passkey login must be rejected; inside a new SSO session the
+// passkey still works for step-up approvals.
+func TestSecOIDCPasskeyCannotBypassIdP(t *testing.T) {
+	idp := authtest.NewIdP()
+	defer idp.Server.Close()
+	h := oidcHarness(t, idp)
+	idp.SetClaims(map[string]any{"sub": "sub-alice", "preferred_username": "alice", "email": "alice@example.com",
+		"groups": []any{"db-team", "ferret-auditors"}, "sid": "sid-1"})
+	c := h.client()
+	if _, err := ssoLogin(t, h, idp, c, ""); err != nil {
+		t.Fatal(err)
+	}
+	c.adopt(c.do("GET", "/api/v1/me", nil))
+	var opts auth.FlowOptions
+	c.do("POST", "/api/v1/me/mfa/webauthn/begin", nil).json(&opts)
+	dev := authtest.NewAuthenticator(origin)
+	cred, err := dev.Register(authtest.MustJSON(opts.PublicKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := c.do("POST", "/api/v1/me/mfa/webauthn/finish", map[string]any{"flow_id": opts.FlowID, "credential": cred}); r.Code != 200 {
+		t.Fatalf("register: %d %s", r.Code, r.Body)
+	}
+	form := url.Values{"logout_token": {idp.LogoutToken("sub-alice", "")}}
+	req := httptest.NewRequest("POST", origin+"/auth/oidc/corp/backchannel-logout", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	h.srv.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("backchannel: %d %s", rec.Code, rec.Body)
+	}
+	anon := h.client()
+	anon.do("POST", "/api/v1/auth/passkey/begin", map[string]any{}).json(&opts)
+	as, _ := dev.Assert(authtest.MustJSON(opts.PublicKey))
+	if r := anon.do("POST", "/api/v1/auth/passkey/finish", map[string]any{"flow_id": opts.FlowID, "credential": as}); r.Code != 401 {
+		t.Fatalf("SSO user logged in with a passkey, bypassing the IdP: %d %s", r.Code, r.Body)
+	}
+	if r := anon.do("GET", "/api/v1/audit/events", nil); r.Code != 401 {
+		t.Fatalf("audit log reachable: %d", r.Code)
+	}
+
+	// the passkey remains usable for step-up inside a fresh SSO session
+	c2 := h.client()
+	if _, err := ssoLogin(t, h, idp, c2, ""); err != nil {
+		t.Fatal(err)
+	}
+	c2.adopt(c2.do("GET", "/api/v1/me", nil))
+	alice := mustUser(h, "alice")
+	cf, err := h.srv.o.Approvals.Begin(context.Background(), core.LoginApprovalRequest{Purpose: core.ApprovalConfirm, UserID: alice.ID, SourceIP: "203.0.113.9", TargetName: "db01", Login: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2.do("POST", "/api/v1/auth/webauthn/begin", map[string]any{}).json(&opts)
+	as, _ = dev.Assert(authtest.MustJSON(opts.PublicKey))
+	if r := c2.do("POST", "/api/v1/approvals/"+cf.Code+"/approve", map[string]any{"webauthn": map[string]any{"flow_id": opts.FlowID, "credential": as}}); r.Code != 204 {
+		t.Fatalf("step-up with the passkey of an SSO user: %d %s", r.Code, r.Body)
+	}
+}
+
+// H1: a session of an SSO account that does not come from its IdP (e.g. created by a passkey login
+// before the fix) is not accepted.
+func TestSecSSOSessionWithoutProviderRejected(t *testing.T) {
+	idp := authtest.NewIdP()
+	defer idp.Server.Close()
+	h := oidcHarness(t, idp)
+	u := &core.User{Name: "bob", Source: "oidc:corp"}
+	if err := h.st.CreateUser(context.Background(), u); err != nil {
+		t.Fatal(err)
+	}
+	_, cookie, err := h.auth.CreateSession(context.Background(), auth.NewSessionParams{User: u, Method: core.AuthPasskey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := h.client()
+	c.cookie = cookie
+	if r := c.do("GET", "/api/v1/me", nil); r.Code != 401 {
+		t.Fatalf("SSO user session without provider accepted: %d", r.Code)
+	}
+}

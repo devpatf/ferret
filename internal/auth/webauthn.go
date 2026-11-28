@@ -266,6 +266,11 @@ func (s *Service) FinishPasskeyLogin(ctx context.Context, a *Assertion, ip netip
 	if !user.Active() {
 		return fail("disabled")
 	}
+	// Passkeys of SSO accounts are only usable inside an existing SSO session (approvals, step-up):
+	// a passkey login would bypass the IdP (allowed_groups, back-channel logout, IdP MFA).
+	if user.Source != core.SourceLocal {
+		return fail("not_local")
+	}
 	if locked, _ := s.userLockout.Locked(lockKey(user.Name)); locked {
 		return nil, ErrLocked
 	}

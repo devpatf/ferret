@@ -296,7 +296,7 @@ re-auth within 10 minutes (`reauth_required` otherwise).
 | POST | `/api/v1/auth/mfa` | `{mfa_token, totp?: "123456", webauthn?: <assertion JSON>}` → `Me` |
 | POST | `/api/v1/auth/webauthn/begin` | session; `{}` → `{public_key, flow_id}` (request options for the logged-in user, used for re-auth and approvals) |
 | POST | `/api/v1/auth/passkey/begin` | `{}` → WebAuthn request options (`{public_key:…, flow_id}`) |
-| POST | `/api/v1/auth/passkey/finish` | `{flow_id, credential}` → `Me` |
+| POST | `/api/v1/auth/passkey/finish` | `{flow_id, credential}` → `Me`. **Local accounts only**: passkeys of SSO accounts are rejected here (`401`) and only usable inside an SSO session (approvals, step-up) |
 | GET | `/auth/oidc/{provider}/start?return_to=&reauth=1` | → 302 to IdP |
 | GET | `/auth/oidc/{provider}/callback` | → 302 to `return_to` (same-origin path only) |
 | POST | `/auth/oidc/{provider}/backchannel-logout` | logout_token (form) |

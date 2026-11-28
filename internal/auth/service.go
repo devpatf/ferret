@@ -211,6 +211,16 @@ func (s *Service) CreateSession(ctx context.Context, p NewSessionParams) (*Sessi
 	return &Session{Record: ws, User: p.User, Identity: id}, cookie, nil
 }
 
+// sessionSourceOK: a session of an SSO account must come from that account's identity provider
+// (it is then revalidated and subject to back-channel logout). Sessions created any other way, e.g.
+// by a passkey login before that was restricted to local accounts, are invalid.
+func sessionSourceOK(u *core.User, ws *store.WebSession) bool {
+	if u.Source == core.SourceLocal {
+		return true
+	}
+	return ws.Provider != "" && u.Source == core.SourceOIDCPrefix+ws.Provider
+}
+
 func refreshPurpose(hash string) string { return "websession-refresh:" + hash }
 
 // Authenticate resolves a session cookie. Expired or idle sessions are deleted.
@@ -232,7 +242,7 @@ func (s *Service) Authenticate(ctx context.Context, cookie string, ip netip.Addr
 		return nil, ErrSessionInvalid
 	}
 	u, err := s.st.GetUser(ctx, ws.UserID)
-	if err != nil || !u.Active() {
+	if err != nil || !u.Active() || !sessionSourceOK(u, ws) {
 		_ = s.st.DeleteWebSession(ctx, hash)
 		return nil, ErrSessionInvalid
 	}
