@@ -250,7 +250,9 @@ recording:
   `allow`-Regeln entscheidet die höchste `priority` über die Rechte, sie werden nicht vereinigt. Das hält Ergebnisse
   nachvollziehbar.
 - **Neubewertung:** Bei jedem neuen Kanal und jedem Request wird erneut geprüft. Ändert sich eine Policy, prüft Ferret
-  laufende Sitzungen neu und beendet sie bei Bedarf.
+  laufende Sitzungen neu und beendet sie bei Bedarf. Ebenso endet eine Sitzung, wenn das Login-Credential ungültig
+  wird: User gesperrt, Ticket abgelaufen, User-Zertifikat widerrufen, SSH-Key gelöscht oder abgelaufen, oder die
+  SSO-Frische eines Keys (`sso_freshness_days`) überschritten.
 - **Simulator** (UI, API und CLI): `ferret policy test alice root@db01 --action shell --from 203.0.113.9 --at "Mon 09:00"`
   liefert die Entscheidung, die ausschlaggebende Regel und jede nicht erfüllte Bedingung als Begründung.
 - **Admins** unterliegen denselben Policies und werden ebenfalls aufgezeichnet. Eine Rolle ohne Aufzeichnung gibt es nicht.
