@@ -4,9 +4,14 @@ package api
 // attack now fails).
 
 import (
+	"bufio"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -771,5 +776,92 @@ func TestSecOIDCRevalidationGaps(t *testing.T) {
 	_ = h.auth.OIDC.RevalidateOnce(ctx)
 	if r := c.do("GET", "/api/v1/me", nil); r.Code != 401 {
 		t.Fatalf("refresh without ID token and without userinfo kept the session: %d", r.Code)
+	}
+}
+
+// L9: /metrics is not public.
+func TestSecMetricsNotPublic(t *testing.T) {
+	h := newHarness(t)
+	h.user("alice", core.RoleAdmin)
+	h.user("bob")
+	h.user("carol", core.RoleAuditor)
+	if r := h.client().do("GET", "/metrics", nil); r.Code != 401 {
+		t.Fatalf("anonymous metrics: %d", r.Code)
+	}
+	if r := h.login("bob").do("GET", "/metrics", nil); r.Code != 403 {
+		t.Fatalf("user metrics: %d", r.Code)
+	}
+	alice := h.login("alice")
+	if r := alice.do("GET", "/metrics", nil); r.Code != 200 || !strings.Contains(r.Body.String(), "ferret_live_sessions") {
+		t.Fatalf("admin metrics: %d", r.Code)
+	}
+	carol := h.login("carol")
+	var tok struct {
+		Secret string `json:"secret"`
+	}
+	carol.do("POST", "/api/v1/me/tokens", map[string]any{"name": "prometheus", "scopes": []string{"metrics"}}).json(&tok)
+	if r := (&client{h: h, bearer: tok.Secret, ip: "192.0.2.77:1"}).do("GET", "/metrics", nil); r.Code != 200 {
+		t.Fatalf("auditor metrics token: %d %s", r.Code, r.Body)
+	}
+	alice.do("POST", "/api/v1/me/tokens", map[string]any{"name": "ci", "scopes": []string{"read"}}).json(&tok)
+	if r := (&client{h: h, bearer: tok.Secret, ip: "192.0.2.77:1"}).do("GET", "/metrics", nil); r.Code != 403 {
+		t.Fatalf("token without metrics scope: %d", r.Code)
+	}
+	hm := newHarness(t, func(c *config.Config) { c.Listen.Metrics = "127.0.0.1:9100" })
+	hm.user("alice", core.RoleAdmin)
+	if r := hm.login("alice").do("GET", "/metrics", nil); r.Code != 404 {
+		t.Fatalf("metrics on the main listener despite listen.metrics: %d", r.Code)
+	}
+}
+
+// L9: request bodies are bounded in time; SSE streams outlive the read/write timeouts.
+func TestSecHTTPTimeouts(t *testing.T) {
+	h := newHarness(t)
+	h.user("bob")
+	bob := h.login("bob")
+	oldR, oldW, oldPing := HTTPReadTimeout, HTTPWriteTimeout, SSEPing
+	HTTPReadTimeout, HTTPWriteTimeout, SSEPing = 300*time.Millisecond, 300*time.Millisecond, 100*time.Millisecond
+	defer func() { HTTPReadTimeout, HTTPWriteTimeout, SSEPing = oldR, oldW, oldPing }()
+	ts := httptest.NewUnstartedServer(h.srv)
+	ts.Config = NewHTTPServer(h.srv, nil)
+	ts.Start()
+	defer ts.Close()
+
+	// slow body: the server gives up after ReadTimeout
+	conn, err := net.Dial("tcp", ts.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "POST /api/v1/auth/login HTTP/1.1\r\nHost: ferret.example.com\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{")
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	start := time.Now()
+	_, _ = io.ReadAll(conn)
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("slow body kept the connection for %s", d)
+	}
+
+	// SSE keeps running past the timeouts
+	req, _ := http.NewRequest("GET", ts.URL+"/api/v1/events", nil)
+	req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: bob.cookie})
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	sseStart := time.Now()
+	last := make(chan time.Duration, 1)
+	go func() {
+		sc := bufio.NewScanner(resp.Body)
+		var at time.Duration
+		for sc.Scan() {
+			at = time.Since(sseStart)
+		}
+		last <- at
+	}()
+	time.Sleep(1200 * time.Millisecond)
+	resp.Body.Close()
+	if at := <-last; at < 900*time.Millisecond {
+		t.Fatalf("SSE stream cut by the server timeouts (last data after %s)", at)
 	}
 }

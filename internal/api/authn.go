@@ -20,7 +20,10 @@ import (
 const TokenPrefix = "fer_"
 
 // Scopes of API tokens (spec §11, contracts §5).
-var Scopes = []string{"read", "targets:write", "policies:write", "users:write", "audit:read", "audit:export", "requests:decide", ScopeCLI}
+var Scopes = []string{"read", "targets:write", "policies:write", "users:write", "audit:read", "audit:export", "requests:decide", ScopeMetrics, ScopeCLI}
+
+// ScopeMetrics allows scraping /metrics (tokens of admins and auditors).
+const ScopeMetrics = "metrics"
 
 // ScopeCLI is the scope of `ferret login` tokens (never issued via /me/tokens).
 const ScopeCLI = "cli"

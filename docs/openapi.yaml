@@ -1653,8 +1653,9 @@ paths:
   /metrics:
     get:
       tags: [ops]
-      summary: Prometheus metrics (404 here when `listen.metrics` configures a separate listener)
-      security: []
+      summary: Prometheus metrics (404 here when `listen.metrics` configures a separate listener; otherwise admins/auditors only)
+      x-ferret-roles: [admin, auditor]
+      x-ferret-scopes: [metrics]
       responses:
         "200": { description: Prometheus text format, content: { text/plain: { schema: { type: string } } } }
 
@@ -1722,7 +1723,7 @@ components:
             message: { type: string }
     Scope:
       type: string
-      enum: [read, targets:write, policies:write, users:write, audit:read, audit:export, requests:decide, cli]
+      enum: [read, targets:write, policies:write, users:write, audit:read, audit:export, requests:decide, metrics, cli]
     Role:
       type: string
       description: Built-in roles are admin, auditor, user

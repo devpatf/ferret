@@ -317,7 +317,7 @@ re-auth within 10 minutes (`reauth_required` otherwise).
 | POST | `/api/v1/me/mfa/totp/begin` **R** → `{secret, otpauth_url, enroll_id}`; `/totp/finish` **R** `{enroll_id, code}` | **R** does not apply to MFA-enrollment sessions |
 | POST | `/api/v1/me/mfa/webauthn/begin` **R** → options+`flow_id`; `/webauthn/finish` **R** `{flow_id, name, credential}` | **R** does not apply to MFA-enrollment sessions |
 | DELETE | `/api/v1/me/mfa/{id}` **R** | |
-| GET/POST/DELETE | `/api/v1/me/tokens[/{id}]` **R**(POST) | POST `{name, scopes[], expires_in}` → `{token:{…}, secret:"fer_…"}` (secret once). Scopes: `read, targets:write, policies:write, users:write, audit:read, audit:export, requests:decide` (`cli` is rejected with `400`: it is only issued by `ferret login`, 8 h); a token never exceeds its user's roles and never satisfies **R** |
+| GET/POST/DELETE | `/api/v1/me/tokens[/{id}]` **R**(POST) | POST `{name, scopes[], expires_in}` → `{token:{…}, secret:"fer_…"}` (secret once). Scopes: `read, targets:write, policies:write, users:write, audit:read, audit:export, requests:decide, metrics` (`cli` is rejected with `400`: it is only issued by `ferret login`, 8 h); a token never exceeds its user's roles and never satisfies **R** |
 | GET | `/api/v1/me/ssh-config` | → `text/plain` ssh_config snippet + known_hosts line |
 
 `<assertion JSON>` everywhere is `{flow_id, credential}` where `credential` is the
@@ -437,7 +437,8 @@ dual-control proposals. `GET /readyz` → `{ready, db, audit_delivery}`.
 
 ### Streams & ops
 | GET (SSE) | `/api/v1/events` | `event: session.started\|session.ended\|request.created\|request.decided\|integrity\|audit` `data: <json>`; filtered by role |
-| GET | `/healthz`, `/readyz`, `/metrics` | |
+| GET | `/healthz`, `/readyz` | public |
+| GET | `/metrics` | Prometheus; served on `listen.metrics` if configured (then `404` here), otherwise only for admins/auditors (session, or a token with scope `metrics`) |
 
 The SPA is served for every other `GET` path (history routing). Web routes: `/login`, `/a/:code`,
 `/targets`, `/terminal`, `/requests`, `/sessions`, `/sessions/:id`, `/audit`, `/audit/:seq`, `/integrity`,

@@ -192,6 +192,7 @@ func (s *Server) recording(w http.ResponseWriter, r *http.Request) {
 	defer rc.Close()
 	w.Header().Set("Content-Type", "application/x-asciicast")
 	w.Header().Set("Cache-Control", "no-store")
+	longWrite(w)
 	_, _ = io.Copy(w, rc)
 }
 
@@ -208,6 +209,7 @@ func (s *Server) recordingEvents(w http.ResponseWriter, r *http.Request) {
 	defer rc.Close()
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("Cache-Control", "no-store")
+	longWrite(w)
 	_, _ = io.Copy(w, rc)
 }
 
@@ -265,6 +267,7 @@ func (s *Server) acceptWS(w http.ResponseWriter, r *http.Request) (*websocket.Co
 	if !s.wsOriginOK(w, r) {
 		return nil, false
 	}
+	streaming(w) // before the hijack: the connection keeps the deadlines
 	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{s.host}})
 	if err != nil {
 		return nil, false

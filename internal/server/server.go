@@ -204,16 +204,11 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		sshLn.Close()
 		return fmt.Errorf("http listen: %w", err)
 	}
-	httpSrv := &http.Server{
-		Handler:           apiSrv.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		MaxHeaderBytes:    64 << 10,
-		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
-	}
+	httpSrv := api.NewHTTPServer(apiSrv.Handler(), slog.NewLogLogger(logger.Handler(), slog.LevelWarn))
 	var metricsSrv *http.Server
 	if cfg.Listen.Metrics != "" {
-		metricsSrv = &http.Server{Addr: cfg.Listen.Metrics, Handler: apiSrv.MetricsHandler(), ReadHeaderTimeout: 10 * time.Second}
+		metricsSrv = api.NewHTTPServer(apiSrv.MetricsHandler(), slog.NewLogLogger(logger.Handler(), slog.LevelWarn))
+		metricsSrv.Addr = cfg.Listen.Metrics
 	}
 
 	emitSystem(audit.TSystemStarted, audit.SevNotice, map[string]any{"version": buildinfo.Version, "commit": buildinfo.Commit,

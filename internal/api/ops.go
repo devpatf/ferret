@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"log"
 	"net/http"
 	"strconv"
 	"time"
@@ -9,6 +10,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/devpatf/ferret/internal/core"
 )
 
 type metrics struct {
@@ -75,13 +78,50 @@ func (s *Server) MetricsHandler() http.Handler {
 	return promhttp.HandlerFor(s.o.Metrics, promhttp.HandlerOpts{})
 }
 
+// metricsHandler serves /metrics on the main listener: not at all when a separate listen.metrics
+// listener exists, else only to admins and auditors (session or token with scope "metrics").
 func (s *Server) metricsHandler() http.Handler {
 	if s.cfg.Listen.Metrics != "" {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, CodeNotFound, "metrics are served on the metrics listener")
 		})
 	}
-	return s.MetricsHandler()
+	return s.guard(access{roles: []string{core.RoleAdmin, core.RoleAuditor}, scopes: []string{ScopeMetrics}})(s.MetricsHandler())
+}
+
+// HTTP server timeouts (variables for tests).
+var (
+	HTTPReadHeaderTimeout = 10 * time.Second
+	HTTPReadTimeout       = 60 * time.Second // whole request incl. body
+	HTTPWriteTimeout      = 2 * time.Minute
+	HTTPIdleTimeout       = 120 * time.Second
+)
+
+// NewHTTPServer returns the http.Server for h with Ferret's timeouts. Long-lived responses (SSE,
+// WebSockets, downloads) lift the deadlines per request (see streaming, longWrite).
+func NewHTTPServer(h http.Handler, errLog *log.Logger) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: HTTPReadHeaderTimeout,
+		ReadTimeout:       HTTPReadTimeout,
+		WriteTimeout:      HTTPWriteTimeout,
+		IdleTimeout:       HTTPIdleTimeout,
+		MaxHeaderBytes:    64 << 10,
+		ErrorLog:          errLog,
+	}
+}
+
+// streaming removes the read and write deadlines of the connection for a long-lived response (SSE,
+// WebSocket). Errors (e.g. httptest recorders) are ignored.
+func streaming(w http.ResponseWriter) {
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Time{})
+	_ = rc.SetWriteDeadline(time.Time{})
+}
+
+// longWrite removes the write deadline for a large download (the request was read completely).
+func longWrite(w http.ResponseWriter) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 }
 
 func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
