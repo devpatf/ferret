@@ -68,14 +68,16 @@ func sanitize(s string, n int) string {
 	}, strings.ToValidUTF8(s, "?"))
 }
 
-// fail audits a failed authentication step and feeds the rate limiters.
+// fail audits a failed authentication step and feeds the per-source rate limiter. The per-user
+// lockout is fed separately (failProven): a failure only counts against a user once the client
+// proved possession of one of the user's credentials, otherwise anybody who knows a user's public
+// key (or an expired / SSO-stale one) could lock the user out of every login path.
 func (st *connState) fail(conn ssh.ConnMetadata, method, reason string, user *core.User, extra map[string]any) {
 	st.failEvents++
 	s := st.srv
 	actor := audit.Actor{Kind: audit.ActorAnonymous, IP: st.ip.String(), Auth: method}
 	if user != nil {
 		actor.Kind, actor.ID, actor.Name = audit.ActorUser, user.ID, user.Name
-		s.userLim.fail(user.ID)
 	}
 	data := map[string]any{"method": method, "reason": reason, "transport": "ssh"}
 	if conn != nil {
@@ -91,6 +93,15 @@ func (st *connState) fail(conn ssh.ConnMetadata, method, reason string, user *co
 	}); err != nil {
 		s.log.Error("audit auth.failure", "err", err)
 	}
+}
+
+// failProven is fail for a client that proved possession of the user's key (valid signature):
+// it also counts against the user's lockout.
+func (st *connState) failProven(conn ssh.ConnMetadata, method, reason string, user *core.User, extra map[string]any) {
+	if user != nil {
+		st.srv.userLim.fail(user.ID)
+	}
+	st.fail(conn, method, reason, user, extra)
 }
 
 // connFailed is called when the handshake ended without success.
@@ -274,7 +285,7 @@ func (st *connState) verifiedPublicKey(conn ssh.ConnMetadata, key ssh.PublicKey,
 		if res != nil {
 			u = res.user
 		}
-		st.fail(conn, methodOf(key), err.Error(), u, nil)
+		st.failProven(conn, methodOf(key), err.Error(), u, nil)
 		return nil, errAuth
 	}
 	id, err := st.srv.o.Store.IdentityFor(st.ctx, res.user, res.method)
@@ -615,7 +626,7 @@ func (cs *confirmState) confirm(conn ssh.ConnMetadata, client ssh.KeyboardIntera
 	cancel()
 	user := &core.User{ID: id.UserID, Name: id.UserName}
 	if err != nil || approver == nil || approver.UserID != id.UserID {
-		st.fail(conn, "confirm", "step-up confirmation denied or expired", user, map[string]any{"approval": appr.ID})
+		st.failProven(conn, "confirm", "step-up confirmation denied or expired", user, map[string]any{"approval": appr.ID})
 		return nil, &ssh.BannerError{Err: errAuth, Message: "Ferret: confirmation denied or expired.\r\n"}
 	}
 	approved = true

@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/devpatf/ferret/internal/audit"
 	"github.com/devpatf/ferret/internal/core"
 )
@@ -168,4 +170,59 @@ func TestApprovalGlobalRate(t *testing.T) {
 		defer e.srv.pendingAppr.mu.Unlock()
 		return e.srv.pendingAppr.total == 0
 	})
+}
+
+// Failures before proof of possession (key queries, expired or SSO-stale keys) must not lock the
+// user out (review L3); failures after a valid signature still count.
+func TestUserLockoutNeedsProof(t *testing.T) {
+	e := newEnv(t, withLimits(Limits{UserFailures: 2, IPFailures: 1000}))
+	past := time.Now().Add(-time.Hour)
+	old := time.Now().Add(-40 * 24 * time.Hour)
+	expired, stale := newSigner(t), newSigner(t)
+	e.addKey(e.alice, expired, func(k *core.SSHKey) { k.ExpiresAt = &past })
+	e.addKey(e.alice, stale, func(k *core.SSHKey) { k.SSOFreshnessDays = 30 })
+	e.alice.LastSSOAt = &old
+	if err := e.st.UpdateUser(e.ctx, e.alice); err != nil {
+		t.Fatal(err)
+	}
+	// Without the private key the client never gets past the query: the x/crypto client only
+	// signs after the server accepted the key, exactly like an attacker holding the public key.
+	for i := 0; i < 5; i++ {
+		e.dial("root@db01", ssh.PublicKeys(expired))
+		e.dial("root@db01", ssh.PublicKeys(stale))
+	}
+	if e.srv.userLim.blocked(e.alice.ID) {
+		t.Fatal("unproven failures locked the user out")
+	}
+	c := e.mustDial("root@db01", ssh.PublicKeys(e.aliceKey))
+	c.Close()
+	// browser login and certificates keep working as well
+	e.appr.decide = func(core.LoginApprovalRequest) (*core.Identity, error) {
+		return &core.Identity{UserID: e.alice.ID, UserName: "alice", Method: core.AuthOIDC}, nil
+	}
+	auth, _ := ki("")
+	c = e.mustDial("root@db01", auth)
+	c.Close()
+	certKey := newSigner(t)
+	cert, err := e.ca.IssueUserCert(e.ctx, &core.Identity{UserID: e.alice.ID, UserName: "alice"}, certKey.PublicKey(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := ssh.NewCertSigner(cert, certKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c = e.mustDial("root@db01", ssh.PublicKeys(cs))
+	c.Close()
+
+	// a denied step-up comes after a valid signature: it counts
+	e.updatePolicy(func(p *core.Policy) { p.Conditions.RequireConfirm = true })
+	e.appr.decide = func(core.LoginApprovalRequest) (*core.Identity, error) { return nil, errDenied }
+	for i := 0; i < 2; i++ {
+		auth, _ := ki("")
+		e.dial("root@db01", ssh.PublicKeys(e.aliceKey), auth)
+	}
+	if !e.srv.userLim.blocked(e.alice.ID) {
+		t.Fatal("proven failures did not count")
+	}
 }

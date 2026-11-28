@@ -177,11 +177,12 @@ gültigem Zertifikat jede Verbindung im Browser bestätigen (Passkey-Tipp). Tech
 Nutzungen. Der Ticket-Code wird über keyboard-interactive abgefragt und steht nie im Benutzernamen, also auch nicht in Logs.
 
 **Schutz:** Rate-Limits pro IP (IPv6 pro /64) und pro User, schrittweise Sperre nach Fehlversuchen, `MaxAuthTries` 6.
-Browser-Logins haben ein eigenes Budget (Start-Rate pro /64 und gesamt,
+Die Sperre pro User zählt nur Fehlversuche nach dem Besitznachweis (gültige Signatur), damit ein fremder öffentlicher
+Schlüssel den Nutzer nicht aussperren kann. Browser-Logins haben ein eigenes Budget (Start-Rate pro /64 und gesamt,
 wenige gleichzeitig offene pro /64 und gesamt); nur eine Verbindung mit offenem Browser-Login darf die Handshake-Frist
 verlängern. Jeder Fehlversuch wird als Audit-Ereignis geschrieben; Ablehnungen durch ein Limit werden pro Quelle
-zusammengefasst (das erste Ereignis immer, danach höchstens eines pro Minute mit Anzahl). Hinter einem Load-Balancer liefert **PROXY protocol v2** am SSH-Port
-die echte Client-IP. Am HTTP-Port wird `X-Forwarded-For` nur von konfigurierten Proxies akzeptiert, sonst würde das Audit
+zusammengefasst (das erste Ereignis immer, danach höchstens eines pro Minute mit Anzahl). Hinter einem Load-Balancer
+liefert **PROXY protocol v2** am SSH-Port die echte Client-IP. Am HTTP-Port wird `X-Forwarded-For` nur von konfigurierten Proxies akzeptiert, sonst würde das Audit
 falsche IPs enthalten.
 
 ## 5. Datenmodell (`ferret.db`)

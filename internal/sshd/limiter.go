@@ -10,7 +10,7 @@ import (
 // counts an IPv6 source by its /64 (see sourceKey): a single host usually owns a whole /64.
 type Limits struct {
 	IPFailures     int           // failed attempts per source and window (default 30)
-	UserFailures   int           // failed attempts per Ferret user and window, after proof of possession (default 10)
+	UserFailures   int           // failed attempts per Ferret user and window, only after proof of possession (default 10)
 	Window         time.Duration // counting window (default 10m)
 	Lockout        time.Duration // first lockout; doubles per repeated lockout up to 1h (default 5m)
 	ApprovalsPerIP int           // browser logins started per source and window (default 10)
