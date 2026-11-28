@@ -124,7 +124,7 @@ type verifyFlags struct {
 	latest                                  int
 }
 
-func envOr(keys ...string) string {
+func firstEnv(keys ...string) string {
 	for _, k := range keys {
 		if v := os.Getenv(k); v != "" {
 			return v
@@ -205,16 +205,16 @@ func runVerify(cmd *cobra.Command, input string, f *verifyFlags) error {
 		loc := f.s3
 		loc.Bucket, loc.Prefix = u.Host, strings.TrimPrefix(u.Path, "/")
 		if loc.Endpoint == "" {
-			loc.Endpoint = envOr("FERRET_S3_ENDPOINT")
+			loc.Endpoint = firstEnv("FERRET_S3_ENDPOINT")
 		}
 		if loc.Region == "" {
-			loc.Region = envOr("FERRET_S3_REGION", "AWS_REGION")
+			loc.Region = firstEnv("FERRET_S3_REGION", "AWS_REGION")
 		}
 		if loc.AccessKey == "" {
-			loc.AccessKey = envOr("FERRET_S3_ACCESS_KEY", "AWS_ACCESS_KEY_ID")
+			loc.AccessKey = firstEnv("FERRET_S3_ACCESS_KEY", "AWS_ACCESS_KEY_ID")
 		}
 		if loc.SecretKey == "" {
-			loc.SecretKey = envOr("FERRET_S3_SECRET_KEY", "AWS_SECRET_ACCESS_KEY")
+			loc.SecretKey = firstEnv("FERRET_S3_SECRET_KEY", "AWS_SECRET_ACCESS_KEY")
 		}
 		if loc.Endpoint == "" {
 			loc.Endpoint = "s3.amazonaws.com"

@@ -292,8 +292,9 @@ re-auth within 10 minutes (`reauth_required` otherwise).
 | Method | Path | Body → Response |
 |---|---|---|
 | GET | `/api/v1/system` | → `{version, ssh_host, jump_suffix, public_url, providers:[{id,name}], local_login: bool, passkey_login: bool, setup_required: bool}` (public) |
-| POST | `/api/v1/auth/login` | `{username,password}` → `Me` or `{mfa_required:true, mfa_token, methods:["totp","webauthn"]}` |
+| POST | `/api/v1/auth/login` | `{username,password}` → `Me` or `{mfa_required:true, mfa_token, methods:["totp","webauthn"], webauthn?: {public_key, flow_id}}` (`webauthn` = request options for the user's security keys, present when `methods` contains `webauthn`) |
 | POST | `/api/v1/auth/mfa` | `{mfa_token, totp?: "123456", webauthn?: <assertion JSON>}` → `Me` |
+| POST | `/api/v1/auth/webauthn/begin` | session; `{}` → `{public_key, flow_id}` (request options for the logged-in user, used for re-auth and approvals) |
 | POST | `/api/v1/auth/passkey/begin` | `{}` → WebAuthn request options (`{public_key:…, flow_id}`) |
 | POST | `/api/v1/auth/passkey/finish` | `{flow_id, credential}` → `Me` |
 | GET | `/auth/oidc/{provider}/start?return_to=&reauth=1` | → 302 to IdP |
@@ -301,33 +302,50 @@ re-auth within 10 minutes (`reauth_required` otherwise).
 | POST | `/auth/oidc/{provider}/backchannel-logout` | logout_token (form) |
 | POST | `/api/v1/auth/logout` | → 204 |
 | POST | `/api/v1/auth/reauth` | `{password?, totp?, webauthn?}` → `Me` (local) ; SSO users use `/auth/oidc/{p}/start?reauth=1` |
-| GET | `/api/v1/me` | → `Me = {user:User, groups:[], roles:[], method, auth_time, csrf_token, mfa:{totp:bool, passkeys:int}, approver: bool}` |
+| GET | `/api/v1/me` | → `Me = {user:User, groups:[], roles:[], method, auth_time, csrf_token, mfa:{totp:bool, passkeys:int}, approver: bool, mfa_enrollment_required: bool}` |
 | GET/POST/DELETE | `/api/v1/me/keys[/{id}]` | POST `{public_key, comment, expires_at?, sso_freshness_days?}` → SSHKey |
 | GET | `/api/v1/me/mfa` | → `[{id, kind, name, created_at, last_used_at}]` |
 | POST | `/api/v1/me/mfa/totp/begin` → `{secret, otpauth_url, enroll_id}`; `/totp/finish` `{enroll_id, code}` | |
 | POST | `/api/v1/me/mfa/webauthn/begin` → options+`flow_id`; `/webauthn/finish` `{flow_id, name, credential}` | |
 | DELETE | `/api/v1/me/mfa/{id}` **R** | |
-| GET/POST/DELETE | `/api/v1/me/tokens[/{id}]` **R**(POST) | POST `{name, scopes[], expires_in}` → `{token:{…}, secret:"fer_…"}` (secret once) |
+| GET/POST/DELETE | `/api/v1/me/tokens[/{id}]` **R**(POST) | POST `{name, scopes[], expires_in}` → `{token:{…}, secret:"fer_…"}` (secret once). Scopes: `read, targets:write, policies:write, users:write, audit:read, audit:export, requests:decide, cli`; a token never exceeds its user's roles and never satisfies **R** |
 | GET | `/api/v1/me/ssh-config` | → `text/plain` ssh_config snippet + known_hosts line |
 
+`<assertion JSON>` everywhere is `{flow_id, credential}` where `credential` is the
+`PublicKeyCredential` JSON (`id, rawId, type, response:{authenticatorData, clientDataJSON, signature, userHandle}`,
+base64url) and `flow_id` comes from the matching `…/begin` call.
+
+**MFA enrollment:** a local admin without a second factor gets a restricted session after the password
+step (`Me.mfa_enrollment_required = true`). That session may only call `GET /api/v1/me`, `/api/v1/me/mfa/*`
+(begin/finish) and `POST /api/v1/auth/logout`; everything else returns `403 mfa_required`. Finishing an
+enrollment upgrades the session (new cookie, new CSRF token, returned as `Me`).
+
+### First-run setup (only while no user exists, `system.setup_required`)
+| Method | Path | Body → Response |
+|---|---|---|
+| POST | `/api/v1/setup/begin` | `{token, username}` → `{setup_id, totp:{secret, otpauth_url}, webauthn:{public_key, flow_id}}` |
+| POST | `/api/v1/setup/finish` | `{token, setup_id, password, totp?: "123456", webauthn?: <assertion of a *registration*: {flow_id, credential}>}` → `Me` (creates the first admin, logs in) |
+
+The setup token is printed in the server log as `<public_url>/setup?token=…` (web route `/setup`).
+
 ### Portal
-| GET | `/api/v1/my/targets` | → `[{target:{id,name,description,tags}, logins:[], access:"allowed"\|"approval"\|"mfa", policy, ssh_command, jump_command, grant_until?}]` |
+| GET | `/api/v1/my/targets` | → list of `{target:{id,name,description,tags}, logins:[], access:"allowed"\|"approval"\|"mfa", policy, ssh_command, jump_command, grant_until?}` |
 | GET/POST | `/api/v1/my/requests` | POST `{target, login, duration:"2h", reason}` → AccessRequest |
 | POST | `/api/v1/my/requests/{id}/cancel` | |
-| GET | `/api/v1/approvals/{code}` | → `{id, purpose, code, source_ip, client_version, target, login, key_fp, via, expires_at, user?:{name}}` (logged-in user only; for confirm only the bound user) |
-| POST | `/api/v1/approvals/{code}/approve` | `{webauthn?: assertion}` → 204 / `reauth_required` |
+| GET | `/api/v1/approvals/{code}` | → `{id, purpose, code, status, source_ip, client_version, target, login, key_fp, via, expires_at, user?:{name}, same_ip}` (logged-in user only; for confirm only the bound user, others get 404; `status`: pending\|approved\|denied\|expired\|canceled; code is case-insensitive, dash optional) |
+| POST | `/api/v1/approvals/{code}/approve` | `{webauthn?: <assertion JSON>}` → 204 / `reauth_required` (confirm: needs the assertion — from `/api/v1/auth/webauthn/begin` — or an SSO login ≤ 2 min old) |
 | POST | `/api/v1/approvals/{code}/deny` | → 204 (alerts admins: "this wasn't me") |
 
 ### Requests & tickets
 | GET | `/api/v1/requests?status=` | approver/admin → AccessRequest[] (only those the caller may decide, admins all) |
 | POST | `/api/v1/requests/{id}/decide` | `{decision:"approved"\|"denied", comment}` (no self-approval) |
-| GET | `/api/v1/grants` ; POST `/api/v1/grants/{id}/revoke` | |
+| GET | `/api/v1/grants?history=1&user_id=` ; POST `/api/v1/grants/{id}/revoke` `{reason}` | own grants; admins/auditors all or `user_id`; `history=1` includes revoked/expired. Revoke: admins, the grant's user, approvers of its request |
 | GET/POST/DELETE | `/api/v1/tickets[/{id}]` admin | POST `{target, login, label, valid_for:"24h", uses:1}` → `{ticket, secret}` (once) |
 
 ### Sessions & recordings
 | GET | `/api/v1/sessions?active=&user=&target=&cursor=&limit=` | auditor/admin (users: own) → Session[] with `live: bool` |
 | GET | `/api/v1/sessions/{id}` | → `{session, recording?: recording.Info, live: bool}` |
-| POST | `/api/v1/sessions/{id}/terminate` | admin `{reason}` |
+| POST | `/api/v1/sessions/{id}/terminate` | admin `{reason}` (required) |
 | GET (WS) | `/api/v1/sessions/{id}/live` | auditor/admin; binary frames = terminal output; emits `session.watched` |
 | GET | `/api/v1/sessions/{id}/recording` | → `application/x-asciicast` (emits `recording.viewed`) |
 | GET | `/api/v1/sessions/{id}/recording/events` | → `application/x-ndjson` |
@@ -337,28 +355,42 @@ re-auth within 10 minutes (`reauth_required` otherwise).
 
 ### Audit & integrity (auditor; admins read-only for integrity status)
 | GET | `/api/v1/audit/events?type=&actor=&target=&session=&severity=&outcome=&from=&to=&q=&cursor=&limit=` | → Event[] |
-| GET | `/api/v1/audit/events/{seq}` | → Event (+ `checkpoint` covering it if any) |
+| GET | `/api/v1/audit/events/{seq}` | → `{event: Event, checkpoint?: Checkpoint}` (first checkpoint with `seq >=` the event) |
 | POST | `/api/v1/audit/export` **R** | `{from, to, include_recordings}` → `application/x-tar` |
 | GET | `/api/v1/integrity` | → IntegrityStatus |
 | POST | `/api/v1/integrity/verify` | `{full}` → VerifyResult |
 | GET | `/api/v1/integrity/checkpoints?cursor=` | → Checkpoint[] |
 
 ### Configuration (admin)
-| CRUD | `/api/v1/targets[/{id}]` | Target JSON (+ `secret` write-only field for key/password auth) |
+| CRUD | `/api/v1/targets[/{id}]` | Target JSON (+ `secret` write-only field for key/password auth, `secret_set: bool` in responses) |
 | POST | `/api/v1/targets/{id}/test` | → sshd.TargetTest |
 | POST | `/api/v1/targets/{id}/pin` | `{fingerprint}` (must equal the last test result) |
-| CRUD | `/api/v1/users[/{id}]`, PUT `/api/v1/users/{id}/roles` `{roles:[]}`, POST `/api/v1/users/{id}/disable` | disable revokes certs, kills sessions |
-| CRUD | `/api/v1/groups[/{id}]`, PUT `/members` `{user_ids}`, PUT `/roles` `{roles}` | |
+| CRUD | `/api/v1/users[/{id}]`, PUT `/api/v1/users/{id}/roles` `{roles:[]}`, POST `/api/v1/users/{id}/disable` \| `/enable` | User + `roles, groups`; POST/PATCH `{name, email, display_name, password?, break_glass?}`; DELETE **R**; disable revokes certs, kills sessions |
+| CRUD | `/api/v1/groups[/{id}]`, PUT `/members` `{user_ids}`, PUT `/roles` `{roles}` | Group = `{id, name, source, idp_ref, members:[user ids], roles:[], managed_by}`; IdP groups are read-only (409) |
 | GET | `/api/v1/identity-providers`, `/api/v1/identity-providers/{id}/preview?user=` | read-only (from config) |
 | CRUD | `/api/v1/policies[/{id}]` | core.Policy; validated by `policy.Validate` |
 | POST | `/api/v1/policies/simulate` | `{user, target, login, action, forward_dest?, source_ip?, at?}` → core.Decision (with trace) |
-| GET/PATCH | `/api/v1/settings` | gated keys (see §6) return `202 {proposal}` when dual control is on |
-| GET | `/api/v1/dual-control` ; POST `/api/v1/dual-control/{id}/approve\|reject` | admin/auditor, not the proposer |
+| GET/PATCH | `/api/v1/settings` | GET → `{key: value, …}` for every key of §6 (secrets as `"secret_set": true`); PATCH `{key: value, …}` (+ optional `"_reason"`) → 200 settings, or `202 {proposal, proposals:[…]}` when gated keys need dual control (other keys are applied) |
+| GET | `/api/v1/dual-control?status=` ; POST `/api/v1/dual-control/{id}/approve\|reject` `{comment}` | admin/auditor, not the proposer. Proposal: `{id, key, change:{before, after}, reason, proposer_id, proposer_name, status, created_at, expires_at, decided_by?, decided_by_name?, decided_at?, comment?}` |
 | GET | `/api/v1/ca` | → `{user_ca, host_ca, target_ca, known_hosts_line}` ; POST `/api/v1/ca/rotate` **R** `{which}` |
 | GET/PUT | `/api/v1/audit/sinks` **R**(PUT) | SinkConfig[] (gated) |
 
+Objects with `managed_by: "file"` (created by `ferret apply`) can only be changed with a bearer token
+that sends `managed_by: "file"` (body; for DELETE the query `?managed_by=file`); cookie sessions get
+`409 conflict` (read-only in the UI). `{id}` in config paths also accepts the object's name. Updates accept
+PUT (full object) and PATCH (only the given fields). Every list endpoint uses the list envelope.
+
+Role details (implementation, see `docs/openapi.yaml`): `GET /settings`, `/ca`, `/audit/sinks` and
+`/dual-control` are open to admins and auditors (writes: admins; dual-control decisions: admins and
+auditors). `/sessions/{id}/live` follows the same rule as recordings (auditors; admins only with
+`security.admins_view_recordings`). `POST /requests/{id}/decide` is only for the policy's approvers (admins
+see all requests but decide only if they are approvers). `POST /users` accepts `source: "oidc:<provider>"` to
+pre-provision an SSO user. `PUT /audit/sinks?reason=` and PATCH `/settings` `_reason` are stored with
+dual-control proposals. `GET /readyz` → `{ready, db, audit_delivery}`.
+
 ### CLI login
-| GET | `/cli/login?port=&state=&code_challenge=&code_challenge_method=S256` | browser; after web login shows a consent page, then 302 `http://127.0.0.1:<port>/callback?code=&state=` |
+| GET | `/cli/login?port=&state=&code_challenge=&code_challenge_method=S256` | browser; redirects to `/login?return_to=…` if not logged in, else serves the SPA consent page |
+| POST | `/api/v1/cli/authorize` | session; `{port, state, code_challenge, code_challenge_method}` → `{redirect_url}` (`http://127.0.0.1:<port>/callback?code=&state=`, the SPA navigates there) |
 | POST | `/api/v1/cli/exchange` | `{code, code_verifier, public_key}` → `{certificate, valid_before, token, token_expires_at, ssh_host, jump_suffix, known_hosts_line, user}` (token: scope `cli`, 8h) |
 | POST | `/api/v1/certs/user` | bearer (`cli`) `{public_key}` → `{certificate, valid_before}` |
 
@@ -369,7 +401,7 @@ re-auth within 10 minutes (`reauth_required` otherwise).
 The SPA is served for every other `GET` path (history routing). Web routes: `/login`, `/a/:code`,
 `/targets`, `/terminal`, `/requests`, `/sessions`, `/sessions/:id`, `/audit`, `/audit/:seq`, `/integrity`,
 `/config/targets`, `/config/users`, `/config/groups`, `/config/idp`, `/config/policies`, `/config/tickets`,
-`/settings`, `/profile`, `/cli/login`.
+`/settings`, `/profile`, `/cli/login`, `/setup`.
 
 ## 6. Settings keys
 
