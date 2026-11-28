@@ -410,6 +410,7 @@ func verifyChain(ctx context.Context, src chainSource, opts VerifyOptions) (*Rep
 	var lastEpoch int64 = -1
 	var anchor *cpState
 	var lastCovered int64
+	var lastType string
 	cpSigs := map[int64]string{} // seq → signature of checkpoints seen (to match audit.checkpoint events)
 
 	for re, err := range src.events(ctx, after) {
@@ -571,6 +572,7 @@ func verifyChain(ctx context.Context, src chainSource, opts VerifyOptions) (*Rep
 			}
 		}
 		prevHash = storedHash
+		lastType = ev.Type
 		rep.LastSeq = ev.Seq
 		ts, _ := time.Parse(time.RFC3339Nano, ev.TS)
 		rep.Head = ChainPos{Seq: ev.Seq, Hash: storedHash, TS: ts}
@@ -605,7 +607,8 @@ func verifyChain(ctx context.Context, src chainSource, opts VerifyOptions) (*Rep
 	if rep.Events == 0 && opts.After == nil {
 		rep.add(FindingError, FindMalformed, 0, "no events")
 	}
-	if rep.LastSeq > lastCovered && rep.Events > 0 {
+	// The announcement of the newest checkpoint is necessarily not covered by it.
+	if rep.LastSeq > lastCovered && rep.Events > 0 && !(rep.LastSeq == lastCovered+1 && lastType == TAuditCheckpoint) {
 		rep.add(FindingWarning, FindNoCheckpoint, rep.LastSeq, "events %d–%d are not yet covered by a signed checkpoint", lastCovered+1, rep.LastSeq)
 	}
 	if len(opts.External) == 0 && opts.ExternalMaxSeq == 0 {
