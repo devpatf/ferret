@@ -87,9 +87,15 @@ type Service struct {
 
 	wa *webauthn.WebAuthn
 
-	ipLimiter   *Limiter
-	userLockout *Lockout
-	ipLockout   *Lockout
+	ipLimiter *Limiter
+	// Web login brute-force protection (L2): failures lock an account only for the address they come
+	// from; across all addresses an account is only slowed down; break-glass accounts are never
+	// locked, only rate-limited per address; passkey logins are not affected.
+	userIPLockout *Lockout  // key "user:<name>|ip:<addr>"
+	ipLockout     *Lockout  // key "ip:<addr>" (any account)
+	userThrottle  *Throttle // key "user:<name>": global per-account ceiling (delay only)
+	bgLimiter     *Limiter  // key "user:<name>|ip:<addr>" for break-glass accounts
+	sleep         func(ctx context.Context, d time.Duration) error
 
 	mu      sync.Mutex
 	mfa     map[string]*mfaPending // mfa_token → pending second factor
@@ -127,12 +133,15 @@ func New(o Options) (*Service, error) {
 	}
 	s := &Service{
 		cfg: o.Config, st: o.Store, box: o.Box, audit: o.Audit, notify: o.Notifier, log: o.Logger, now: o.Now,
-		ipLimiter:   NewLimiter(20, 10, o.Now),
-		userLockout: NewLockout(5, time.Minute, time.Hour, o.Now),
-		ipLockout:   NewLockout(30, time.Minute, time.Hour, o.Now),
-		mfa:         map[string]*mfaPending{},
-		flows:       map[string]*waFlow{},
-		enrolls:     map[string]*totpEnroll{},
+		ipLimiter:     NewLimiter(20, 10, o.Now),
+		userIPLockout: NewLockout(5, time.Minute, time.Hour, o.Now),
+		ipLockout:     NewLockout(30, time.Minute, time.Hour, o.Now),
+		userThrottle:  NewThrottle(10, 250*time.Millisecond, 3*time.Second, 15*time.Minute, o.Now),
+		bgLimiter:     NewLimiter(3, 5, o.Now),
+		sleep:         sleepCtx,
+		mfa:           map[string]*mfaPending{},
+		flows:         map[string]*waFlow{},
+		enrolls:       map[string]*totpEnroll{},
 	}
 	wa, err := newWebAuthn(o.Config)
 	if err != nil {
@@ -315,6 +324,40 @@ type LoginResult struct {
 
 func lockKey(name string) string { return "user:" + strings.ToLower(strings.TrimSpace(name)) }
 
+func userIPKey(name string, ip netip.Addr) string { return lockKey(name) + "|ip:" + ip.String() }
+
+// gate applies the brute-force protection before a password or second-factor check of account name
+// from ip. It returns ErrLocked when the attempt must be refused.
+func (s *Service) gate(ctx context.Context, name string, breakGlass bool, ip netip.Addr) error {
+	if locked, _ := s.ipLockout.Locked("ip:" + ip.String()); locked {
+		return ErrLocked
+	}
+	if breakGlass {
+		if !s.bgLimiter.Allow(userIPKey(name, ip)) {
+			return ErrLocked
+		}
+	} else if locked, _ := s.userIPLockout.Locked(userIPKey(name, ip)); locked {
+		return ErrLocked
+	}
+	if d := s.userThrottle.Delay(lockKey(name)); d > 0 {
+		if err := s.sleep(ctx, d); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// failed records a failed attempt (see gate).
+func (s *Service) failed(name string, breakGlass bool, ip netip.Addr) {
+	if !breakGlass {
+		s.userIPLockout.Fail(userIPKey(name, ip))
+	}
+	s.userThrottle.Fail(lockKey(name))
+}
+
+// succeeded clears the per-address lockout after a successful authentication.
+func (s *Service) succeeded(name string, ip netip.Addr) { s.userIPLockout.Reset(userIPKey(name, ip)) }
+
 // AllowIP applies the per-IP rate limit for unauthenticated endpoints.
 func (s *Service) AllowIP(ip netip.Addr) bool { return s.ipLimiter.Allow("ip:" + ip.String()) }
 
@@ -325,18 +368,18 @@ func (s *Service) Login(ctx context.Context, username, password string, ip netip
 	}
 	username = strings.TrimSpace(username)
 	actor := audit.Actor{Kind: audit.ActorAnonymous, Name: truncate(username, 64), IP: ip.String(), Auth: core.AuthPassword}
-	if locked, _ := s.userLockout.Locked(lockKey(username)); locked {
-		_, _ = s.emit(ctx, audit.Event{Type: audit.TAuthFailure, Severity: audit.SevWarning, Actor: actor, Outcome: audit.OutcomeDenied, Data: map[string]any{"reason": "locked", "channel": "web"}})
-		return nil, ErrLocked
-	}
-	if locked, _ := s.ipLockout.Locked("ip:" + ip.String()); locked {
-		return nil, ErrLocked
-	}
 	u, err := s.st.GetUserByName(ctx, username)
 	hash := ""
 	if err == nil {
 		hash = u.PasswordHash
 	} else if !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	breakGlass := u != nil && u.BreakGlass
+	if err := s.gate(ctx, username, breakGlass, ip); err != nil {
+		if errors.Is(err, ErrLocked) {
+			_, _ = s.emit(ctx, audit.Event{Type: audit.TAuthFailure, Severity: audit.SevWarning, Actor: actor, Outcome: audit.OutcomeDenied, Data: map[string]any{"reason": "locked", "channel": "web"}})
+		}
 		return nil, err
 	}
 	ok := VerifyPassword(hash, password) && u != nil
@@ -352,7 +395,7 @@ func (s *Service) Login(ctx context.Context, username, password string, ip netip
 		ok, reason = false, "sso_only"
 	}
 	if !ok {
-		s.userLockout.Fail(lockKey(username))
+		s.failed(username, breakGlass, ip)
 		s.ipLockout.Fail("ip:" + ip.String())
 		if u != nil {
 			actor.Kind, actor.ID = audit.ActorUser, u.ID
@@ -449,8 +492,8 @@ func (s *Service) CompleteMFA(ctx context.Context, token, totpCode string, asser
 	if err != nil || !u.Active() {
 		return nil, ErrInvalidCredentials
 	}
-	if locked, _ := s.userLockout.Locked(lockKey(u.Name)); locked {
-		return nil, ErrLocked
+	if err := s.gate(ctx, u.Name, u.BreakGlass, ip); err != nil {
+		return nil, err
 	}
 	var amr []string
 	switch {
@@ -464,7 +507,7 @@ func (s *Service) CompleteMFA(ctx context.Context, token, totpCode string, asser
 		}
 	}
 	if amr == nil {
-		s.userLockout.Fail(lockKey(u.Name))
+		s.failed(u.Name, u.BreakGlass, ip)
 		_, _ = s.emit(ctx, audit.Event{Type: audit.TAuthFailure, Severity: audit.SevNotice, Actor: audit.Actor{Kind: audit.ActorUser, ID: u.ID, Name: u.Name, IP: ip.String(), Auth: core.AuthPassword},
 			Outcome: audit.OutcomeFailure, Data: map[string]any{"reason": "bad_second_factor", "channel": "web"}})
 		return nil, ErrInvalidCredentials
@@ -497,7 +540,7 @@ func (s *Service) finishLocal(ctx context.Context, u *core.User, method, acr str
 	if _, err := s.emit(ctx, audit.Event{Type: audit.TAuthSuccess, Actor: actor, Outcome: audit.OutcomeSuccess, Data: data}); err != nil {
 		return nil, "", err
 	}
-	s.userLockout.Reset(lockKey(u.Name))
+	s.succeeded(u.Name, ip)
 	return s.CreateSession(ctx, NewSessionParams{User: u, Method: method, ACR: acr, AMR: amr, IP: ip, UserAgent: ua, Flags: flags})
 }
 
@@ -558,8 +601,8 @@ func (s *Service) Reauth(ctx context.Context, sess *Session, password, totpCode 
 	if !s.AllowIP(ip) {
 		return ErrRateLimited
 	}
-	if locked, _ := s.userLockout.Locked(lockKey(u.Name)); locked {
-		return ErrLocked
+	if err := s.gate(ctx, u.Name, u.BreakGlass, ip); err != nil {
+		return err
 	}
 	factors, err := s.st.ListMFAFactors(ctx, u.ID)
 	if err != nil {
@@ -582,14 +625,14 @@ func (s *Service) Reauth(ctx context.Context, sess *Session, password, totpCode 
 	}
 	actor := ActorFor(sess.Identity)
 	if !ok {
-		s.userLockout.Fail(lockKey(u.Name))
+		s.failed(u.Name, u.BreakGlass, ip)
 		_, _ = s.emit(ctx, audit.Event{Type: audit.TAuthFailure, Severity: audit.SevNotice, Actor: actor, Outcome: audit.OutcomeFailure, Data: map[string]any{"reason": "reauth_failed", "channel": "web"}})
 		return ErrInvalidCredentials
 	}
 	if _, err := s.emit(ctx, audit.Event{Type: audit.TAuthSuccess, Actor: actor, Outcome: audit.OutcomeSuccess, Data: map[string]any{"channel": "web", "reauth": true, "amr": amr}}); err != nil {
 		return err
 	}
-	s.userLockout.Reset(lockKey(u.Name))
+	s.succeeded(u.Name, ip)
 	return s.touchAuth(ctx, sess, s.now())
 }
 

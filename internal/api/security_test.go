@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devpatf/ferret/internal/auth"
 	"github.com/devpatf/ferret/internal/auth/authtest"
@@ -126,5 +127,39 @@ func TestSecNoOIDCProvisioningBeforeSetup(t *testing.T) {
 	}
 	if !h.auth.SetupRequired(context.Background()) {
 		t.Fatal("setup no longer possible")
+	}
+}
+
+// L2: failed password attempts (even from the same address) do not block a passkey login, and
+// do not lock the account for other addresses.
+func TestSecPasskeyLoginIgnoresPasswordLockout(t *testing.T) {
+	h := newHarness(t)
+	h.user("bob")
+	c := h.login("bob")
+	var opts auth.FlowOptions
+	c.do("POST", "/api/v1/me/mfa/webauthn/begin", nil).json(&opts)
+	dev := authtest.NewAuthenticator(origin)
+	cred, _ := dev.Register(authtest.MustJSON(opts.PublicKey))
+	if r := c.do("POST", "/api/v1/me/mfa/webauthn/finish", map[string]any{"flow_id": opts.FlowID, "credential": cred}); r.Code != 200 {
+		t.Fatalf("register: %d %s", r.Code, r.Body)
+	}
+	mallory := h.client()
+	for i := 0; i < 8; i++ {
+		mallory.do("POST", "/api/v1/auth/login", map[string]string{"username": "bob", "password": "wrong-password-123"})
+	}
+	if r := mallory.do("POST", "/api/v1/auth/login", map[string]string{"username": "bob", "password": h.passwd}); r.Code != 429 {
+		t.Fatalf("the failing address must be locked: %d", r.Code)
+	}
+	other := h.client()
+	other.ip = "198.51.100.20:1234"
+	if r := other.do("POST", "/api/v1/auth/login", map[string]string{"username": "bob", "password": h.passwd}); r.Code != 200 {
+		t.Fatalf("account locked for every address: %d %s", r.Code, r.Body)
+	}
+	h.clock.Advance(30 * time.Second) // per-address request rate limit (not the lockout)
+	anon := h.client()                // same address as the failures
+	anon.do("POST", "/api/v1/auth/passkey/begin", map[string]any{}).json(&opts)
+	as, _ := dev.Assert(authtest.MustJSON(opts.PublicKey))
+	if r := anon.do("POST", "/api/v1/auth/passkey/finish", map[string]any{"flow_id": opts.FlowID, "credential": as}); r.Code != 200 {
+		t.Fatalf("passkey login blocked by password lockout: %d %s", r.Code, r.Body)
 	}
 }

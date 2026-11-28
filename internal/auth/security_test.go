@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -64,5 +65,59 @@ func TestTOTPReplayRaceCAS(t *testing.T) {
 		if ok.Load() != want {
 			t.Fatalf("round %d: %d parallel verifications of the same code succeeded, want %d", round, ok.Load(), want)
 		}
+	}
+}
+
+// L2: failed web logins from one address must not lock the account for others; the global
+// per-account ceiling only delays; break-glass accounts are only rate-limited.
+func TestWebLockoutPerAddress(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	now := time.Now()
+	var mu sync.Mutex
+	e.s.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	advance := func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
+	for _, l := range []*Lockout{e.s.userIPLockout, e.s.ipLockout} {
+		l.now = e.s.now
+	}
+	e.s.userThrottle.now, e.s.bgLimiter.now, e.s.ipLimiter.now = e.s.now, e.s.now, e.s.now
+	var delays []time.Duration
+	e.s.sleep = func(_ context.Context, d time.Duration) error { delays = append(delays, d); return nil }
+	pw := "correct horse battery"
+	h, _ := HashPassword(pw)
+	_ = e.st.CreateUser(ctx, &core.User{Name: "alice", PasswordHash: h})
+	_ = e.st.CreateUser(ctx, &core.User{Name: "root", PasswordHash: h, BreakGlass: true})
+	attacker, victim := mustAddr("198.51.100.68"), mustAddr("203.0.113.9")
+
+	// a distributed attacker: several addresses, each until it is locked
+	for _, a := range []string{"198.51.100.66", "198.51.100.67", "198.51.100.68"} {
+		for i := 0; i < 8; i++ {
+			_, _ = e.s.Login(ctx, "alice", "wrong-password-123", mustAddr(a), "x")
+			advance(3 * time.Second) // stay below the per-IP request rate limit
+		}
+	}
+	if _, err := e.s.Login(ctx, "alice", pw, attacker, "x"); !errors.Is(err, ErrLocked) {
+		t.Fatalf("attacker address must be locked: %v", err)
+	}
+	delays = nil
+	if _, err := e.s.Login(ctx, "alice", pw, victim, "x"); err != nil {
+		t.Fatalf("victim locked out by somebody else's failures: %v", err)
+	}
+	if len(delays) != 1 || delays[0] <= 0 || delays[0] > 3*time.Second {
+		t.Fatalf("global ceiling must only delay (bounded): %v", delays)
+	}
+
+	// break-glass: never locked, only rate-limited per address
+	for i := 0; i < 40; i++ {
+		_, _ = e.s.Login(ctx, "root", "wrong-password-123", attacker, "x")
+		advance(3 * time.Second)
+	}
+	if _, err := e.s.Login(ctx, "root", pw, victim, "x"); err != nil {
+		t.Fatalf("break-glass account locked from another address: %v", err)
+	}
+	advance(2 * time.Minute)
+	e.s.ipLockout.Reset("ip:" + attacker.String()) // the attacker's address as a whole is locked; check the account alone
+	if _, err := e.s.Login(ctx, "root", pw, attacker, "x"); err != nil {
+		t.Fatalf("break-glass account must not be locked for long even from the failing address: %v", err)
 	}
 }

@@ -271,9 +271,8 @@ func (s *Service) FinishPasskeyLogin(ctx context.Context, a *Assertion, ip netip
 	if user.Source != core.SourceLocal {
 		return fail("not_local")
 	}
-	if locked, _ := s.userLockout.Locked(lockKey(user.Name)); locked {
-		return nil, ErrLocked
-	}
+	// no password lockout here: a passkey assertion cannot be brute-forced, and failed password
+	// attempts by others must not keep the owner out
 	ssoOnly := s.BoolSetting(ctx, "security.sso_only", false)
 	if ssoOnly && !user.BreakGlass {
 		return fail("sso_only")

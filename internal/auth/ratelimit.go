@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"sync"
 	"time"
 )
@@ -113,6 +114,13 @@ func (l *Lockout) Fail(key string) time.Duration {
 	if now.Sub(s.last) > 24*time.Hour {
 		s.failures = 0
 	}
+	if !ok && len(l.m) > 100000 {
+		for k, v := range l.m {
+			if now.Sub(v.last) > 24*time.Hour && !now.Before(v.until) {
+				delete(l.m, k)
+			}
+		}
+	}
 	s.failures++
 	s.last = now
 	if s.failures < l.Threshold {
@@ -131,4 +139,82 @@ func (l *Lockout) Reset(key string) {
 	l.mu.Lock()
 	delete(l.m, key)
 	l.mu.Unlock()
+}
+
+// Throttle slows a key down instead of locking it: after Threshold failures (decaying after Window
+// without failures) every attempt is delayed by Base, doubling per further failure up to Max. It is
+// the global per-account ceiling for web logins: nobody can lock somebody else's account with it.
+type Throttle struct {
+	mu        sync.Mutex
+	Threshold int
+	Base, Max time.Duration
+	Window    time.Duration
+	m         map[string]*lockState
+	now       func() time.Time
+}
+
+// NewThrottle creates a Throttle.
+func NewThrottle(threshold int, base, max, window time.Duration, now func() time.Time) *Throttle {
+	if now == nil {
+		now = time.Now
+	}
+	return &Throttle{Threshold: threshold, Base: base, Max: max, Window: window, m: map[string]*lockState{}, now: now}
+}
+
+// Fail records a failure for key.
+func (t *Throttle) Fail(key string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := t.now()
+	s, ok := t.m[key]
+	if !ok {
+		if len(t.m) > 100000 {
+			for k, v := range t.m {
+				if now.Sub(v.last) > t.Window {
+					delete(t.m, k)
+				}
+			}
+		}
+		s = &lockState{}
+		t.m[key] = s
+	}
+	if now.Sub(s.last) > t.Window {
+		s.failures = 0
+	}
+	s.failures++
+	s.last = now
+}
+
+// Delay returns how long the next attempt for key has to wait (0 = no delay).
+func (t *Throttle) Delay(key string) time.Duration {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s, ok := t.m[key]
+	if !ok || t.now().Sub(s.last) > t.Window || s.failures < t.Threshold {
+		return 0
+	}
+	n := s.failures - t.Threshold
+	if n > 30 {
+		n = 30
+	}
+	d := t.Base << uint(n)
+	if d > t.Max || d <= 0 {
+		d = t.Max
+	}
+	return d
+}
+
+// sleepCtx waits for d or until ctx is done.
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	tm := time.NewTimer(d)
+	defer tm.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-tm.C:
+		return nil
+	}
 }
