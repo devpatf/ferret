@@ -18,5 +18,5 @@
   .acts { grid-column: 2; grid-row: 1; }
 }
 @media (max-width: 640px) {
-  .acts .label { display: none; }
+  .hideSm { display: none; }
 }

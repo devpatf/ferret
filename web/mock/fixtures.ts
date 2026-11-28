@@ -271,12 +271,11 @@ export const integrityState = { broken: false };
 export function integrity() {
   const head = chain[chain.length - 1]!;
   const cp = checkpoints[checkpoints.length - 1] ?? null;
-  const epochStart = T0 - ((T0 / 1000) % 900) * 1000;
   return {
     head: { seq: head.seq, hash: head.hash, ts: head.ts },
     last_checkpoint: cp,
-    seal_epoch: head.epoch,
-    next_epoch_at: iso(epochStart + 900_000 + Math.floor((Date.now() - T0) / 900_000) * 900_000),
+    seal_epoch: EPOCH0 + Math.floor((Date.now() - (T0 - 86400_000 * 2)) / 900_000),
+    next_epoch_at: iso(Math.ceil((Date.now() + 1) / 900_000) * 900_000),
     seal_fingerprint: sha("K0").slice(0, 32),
     signing_key: createHash("sha256").update("signing").digest("base64"),
     last_verify: integrityState.broken ? { ...lastVerify, ok: false, broken_at: FIRST + 4791, error: "hash mismatch at seq 48 092" } : lastVerify,

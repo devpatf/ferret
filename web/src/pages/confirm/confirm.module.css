@@ -4,7 +4,7 @@
 .card h1 code { font-size: .9em; font-weight: 500; }
 .lead { color: var(--fg-muted); margin: 0 0 22px; max-width: 58ch; }
 .codebox { padding: 18px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--line); margin-bottom: 20px; }
-.tiles { display: flex; align-items: center; gap: 6px; margin-top: 12px; flex-wrap: wrap; }
+.tiles { display: flex; align-items: center; gap: 6px; margin-top: 12px; }
 .tiles b { display: grid; place-items: center; width: 44px; height: 54px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line-strong); font: 500 26px/1 var(--mono); color: var(--fg); animation: tile .38s var(--ease) both; }
 .tiles i { width: 12px; height: 2px; background: var(--fg-subtle); margin: 0 4px; }
 @keyframes tile { from { opacity: 0; transform: translateY(6px) scale(.96); } }
@@ -29,7 +29,9 @@
 .user { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--fg-muted); }
 @media (max-width: 900px) { .grid { grid-template-columns: minmax(0,1fr); margin-top: 20px; } }
 @media (max-width: 640px) {
-  .tiles b { width: 38px; height: 48px; font-size: 22px; }
+  .tiles { gap: 4px; }
+  .tiles b { flex: 1 1 0; width: auto; min-width: 0; max-width: 40px; height: 46px; font-size: 21px; }
+  .tiles i { width: 8px; margin: 0 2px; flex: none; }
   .card { padding: 20px; }
   .card h1 { font-size: 21px; }
   .acts > * { flex: 1 1 100%; }

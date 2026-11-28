@@ -174,8 +174,8 @@ export default function MyTargets() {
                       {t("targets.request")}
                     </Button>
                   ) : (
-                    <Button size="sm" icon="term" onClick={() => nav(`/terminal?target=${encodeURIComponent(mt.target.name)}&login=${encodeURIComponent(login)}`)}>
-                      <span className="label-hide">{t("targets.connect")}</span>
+                    <Button size="sm" icon="term" aria-label={t("targets.connect")} onClick={() => nav(`/terminal?target=${encodeURIComponent(mt.target.name)}&login=${encodeURIComponent(login)}`)}>
+                      <span className={s.hideSm}>{t("targets.connect")}</span>
                     </Button>
                   )}
                 </div>

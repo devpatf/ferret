@@ -13,7 +13,7 @@
 .tags { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; }
 
 .hash { display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 3px 0 7px; border-radius: var(--r-chip); border: 1px solid var(--line); background: var(--surface-2);
-  font: 400 12.5px/1 var(--mono); max-width: 100%; vertical-align: middle; min-width: 0; }
+  font: 400 12.5px/1 var(--mono); max-width: 100%; vertical-align: middle; min-width: 0; justify-self: start; }
 .hash code { font-size: inherit; color: var(--fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: .01em; }
 .hash code b { color: var(--fg); font-weight: 500; }
 .pre { font: 500 10.5px/1 var(--sans); letter-spacing: .05em; color: var(--fg-subtle); flex: none; }

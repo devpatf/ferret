@@ -24,7 +24,8 @@
 .ph h1 { font: 600 26px/1.15 var(--sans); letter-spacing: -.015em; }
 .ph p { margin: 6px 0 0; color: var(--fg-muted); max-width: 72ch; }
 .ph .acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.crumbs { margin-bottom: 6px; }
+.crumbs { margin-bottom: 6px; text-transform: none; letter-spacing: 0; font-size: 12.5px; }
+.crumbs code, .crumbs { font-family: var(--mono); }
 @media (max-width: 640px) { .ph h1 { font-size: 22px; } }
 
 .secH { display: flex; align-items: center; gap: 10px; margin: 28px 0 12px; flex-wrap: wrap; }

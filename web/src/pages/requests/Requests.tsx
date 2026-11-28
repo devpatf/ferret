@@ -92,7 +92,7 @@ function InboxCard({ r, self, onDone, onDeny }: { r: AccessRequest; self: boolea
           <Who name={r.user_name} size="md" />
           {t("requests.wants")} <code>{`${r.login}@${r.target_name}`}</code>
           <Badge tone="warn" icon="clock">
-            {t("requests.waitingFor", { d: humanDuration((now - new Date(r.created_at).getTime()) / 1000) })}
+            {t("requests.waitingFor", { d: humanDuration(Math.max(60, Math.round((now - new Date(r.created_at).getTime()) / 60000) * 60)) })}
           </Badge>
         </h3>
         <blockquote>{r.reason}</blockquote>

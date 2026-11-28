@@ -329,6 +329,11 @@ function EpochFact({ d, t }: { d: IntegrityStatus; t: TFunc }) {
   const period = Math.max(900, Math.ceil(left / 900) * 900);
   const frac = 1 - left / period;
   const [turn, setTurn] = useState(0);
+  const qc = useQueryClient();
+  const due = left <= 0;
+  useEffect(() => {
+    if (due) void qc.invalidateQueries({ queryKey: ["integrity"] });
+  }, [due, qc]);
   const prevEpoch = useRef(d.seal_epoch);
   useEffect(() => {
     if (d.seal_epoch !== prevEpoch.current) {
