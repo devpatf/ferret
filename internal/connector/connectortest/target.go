@@ -256,6 +256,8 @@ func (tg *Target) session(user string, ch ssh.Channel, reqs <-chan *ssh.Request)
 	for r := range reqs {
 		tg.record(r.Type)
 		ok := true
+		// like sshd: reply before the program starts (it may exit and close the channel at once)
+		var start func()
 		switch r.Type {
 		case "pty-req", "env", "auth-agent-req@openssh.com", "x11-req":
 		case "window-change", "signal":
@@ -266,13 +268,13 @@ func (tg *Target) session(user string, ch ssh.Channel, reqs <-chan *ssh.Request)
 				break
 			}
 			started = true
-			go tg.shell(user, ch)
+			start = func() { tg.shell(user, ch) }
 		case "exec":
 			var e struct{ Command string }
 			ssh.Unmarshal(r.Payload, &e)
 			tg.record("exec:" + e.Command)
 			started = true
-			go tg.exec(e.Command, ch)
+			start = func() { tg.exec(e.Command, ch) }
 		case "subsystem":
 			var s struct{ Name string }
 			ssh.Unmarshal(r.Payload, &s)
@@ -281,7 +283,7 @@ func (tg *Target) session(user string, ch ssh.Channel, reqs <-chan *ssh.Request)
 				break
 			}
 			started = true
-			go func() {
+			start = func() {
 				opts := []sftp.ServerOption{}
 				if tg.o.SFTPRoot != "" {
 					opts = append(opts, sftp.WithServerWorkingDirectory(tg.o.SFTPRoot))
@@ -293,12 +295,15 @@ func (tg *Target) session(user string, ch ssh.Channel, reqs <-chan *ssh.Request)
 				}
 				srv.Serve()
 				exit(ch, 0)
-			}()
+			}
 		default:
 			ok = false
 		}
 		if r.WantReply {
 			r.Reply(ok, nil)
+		}
+		if ok && start != nil {
+			go start()
 		}
 	}
 }
