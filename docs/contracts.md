@@ -150,6 +150,7 @@ func (l *Log) CoveringCheckpoint(ctx context.Context, seq int64) (*Checkpoint, e
 func (l *Log) RotateSigningKey(ctx context.Context) error                 // key.rotated, new key endorsed by the old one (gated by caller)
 func (l *Log) SigningPublicKey() (pub, keyID string)
 func (l *Log) Prune(ctx context.Context) (*PruneResult, error)            // retention (also run hourly by Run)
+func (l *Log) RecordingAnchors(ctx context.Context, recordingID string) ([]Event, error) // recording.AnchorSource; ErrChainBroken while broken
 func ContextWithActor(ctx context.Context, a Actor) context.Context       // actor for audit.exported / key.rotated
 func ExportDB(ctx context.Context, dbPath string, o ExportOptions, w io.Writer) error   // offline, read-only
 func VerifyDB(ctx context.Context, path string, o VerifyOptions) (*Report, error)       // offline

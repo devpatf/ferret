@@ -368,8 +368,8 @@ func (c *ExternalCopy) Apply(o *VerifyOptions) {
 
 // FetchOptions limits what FetchS3 downloads.
 type FetchOptions struct {
-	// Latest: only the newest N checkpoints (0 = all). Unless FromSeq is set, segments are then
-	// downloaded from the oldest selected checkpoint on.
+	// Latest: only the newest N checkpoints (0 = all). Segments are then downloaded from the
+	// oldest selected checkpoint on (or from FromSeq, whichever is later).
 	Latest int
 	// FromSeq, ToSeq: only segments overlapping [FromSeq, ToSeq] are downloaded and compared
 	// (0 = unbounded). The listing always covers the whole prefix.
@@ -507,9 +507,7 @@ func FetchS3(ctx context.Context, loc S3Location, o FetchOptions) (*ExternalCopy
 	sort.Slice(cps, func(i, j int) bool { return cps[i].seq < cps[j].seq })
 	if o.Latest > 0 && len(cps) > o.Latest {
 		cps = cps[len(cps)-o.Latest:]
-		if o.FromSeq == 0 {
-			o.FromSeq = cps[0].seq
-		}
+		o.FromSeq = max(o.FromSeq, cps[0].seq)
 	}
 	sort.Slice(segs, func(i, j int) bool {
 		if segs[i].first != segs[j].first {
