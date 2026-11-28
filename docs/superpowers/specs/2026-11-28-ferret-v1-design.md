@@ -275,7 +275,10 @@ recording:
 - **Integrität:** Jeder Chunk wird gehasht, die Chunks bilden eine eigene Kette
   (`h_i = SHA-256(h_{i-1} ‖ chunk_i)`). Alle 5 Minuten und am Ende schreibt Ferret ein Audit-Ereignis
   `recording.checkpoint` beziehungsweise `recording.sealed` mit dem aktuellen Kettenkopf. Dadurch ist jede Aufzeichnung
-  Teil der Audit-Kette. Stürzt Ferret ab, sind höchstens die letzten 5 Minuten ungeschützt.
+  Teil der Audit-Kette. Stürzt Ferret ab, sind höchstens die letzten 5 Minuten ungeschützt. Das Manifest einer
+  Aufzeichnung ist nicht signiert (wer Schreibzugriff hat, kann es neu berechnen): Die Prüfung und das Badge vergleichen
+  Kettenköpfe, Chunk-Anzahl und Größe deshalb immer mit dem `recording.sealed`-Ereignis aus der Audit-Kette. Ohne
+  passendes Ereignis gilt eine Aufzeichnung als „nicht verifiziert“ (laufend: nur bis zum letzten Checkpoint).
 - **Speicher:** lokales Dateisystem. Optional werden fertige Aufzeichnungen nach S3 gespiegelt, auf Wunsch mit Object
   Lock.
 - **Wiedergabe:** Player im Web-UI mit Zeitleiste der Ereignisse, Springen zu Ereignissen, Geschwindigkeit, Volltextsuche
@@ -292,9 +295,9 @@ recording:
 | Angreifer | Was er tun will | Schutz |
 |---|---|---|
 | Admin über UI/API | eigene Spuren löschen, Retention verkürzen, Senke abschalten | Es gibt keine API zum Ändern oder Löschen. Integritätsrelevante Einstellungen erzeugen Ereignisse hoher Schwere und Benachrichtigungen, optional mit Vier-Augen-Pflicht (§9.7) |
-| Jemand mit Dateizugriff auf `audit.db` | Ereignis ändern, löschen, umsortieren | Die Hash-Kette bricht, die Hintergrundverifikation meldet es |
+| Jemand mit Dateizugriff auf `audit.db` | Ereignis ändern, löschen, umsortieren, den Anfang der Kette löschen | Die Hash-Kette bricht, die Hintergrundverifikation meldet es. Ein fehlender Anfang gilt nur mit passendem `audit.retention.pruned` als Retention (§9.6) |
 | Root auf dem Bastion (zum Zeitpunkt T kompromittiert) | Vergangenheit vor T umschreiben und die Kette neu berechnen | **Forward-Secure Sealing:** Schlüssel vor T sind gelöscht, alte Siegel lassen sich nicht fälschen. Zusätzlich liegen **externe Checkpoints** und Senken außerhalb seiner Reichweite |
-| Root auf dem Bastion | das Ende der Kette abschneiden (Tail-Truncation) | Lässt sich lokal grundsätzlich nicht erkennen. Erkannt wird es nur über externe Senken und Checkpoints. Darum ist die Spiegelung **sofort** und nicht nur täglich |
+| Root auf dem Bastion | das Ende der Kette abschneiden (Tail-Truncation), die WORM-Kopie überschreiben oder verstecken | Lässt sich lokal grundsätzlich nicht erkennen. Erkannt wird es nur über externe Senken und Checkpoints. Darum ist die Spiegelung **sofort** und nicht nur täglich. Root kennt die S3-Zugangsdaten (Master-Key): Object Lock schützt nur Versionen, ein PUT auf denselben Key oder ein Delete-Marker verdeckt das Original. Ferret schreibt jedes Objekt genau einmal (`If-None-Match: *`), `verify --against` liest **alle Versionen**, nimmt je Key die älteste, meldet Überschreiben und Delete-Marker und vergleicht jedes Ereignis der Segmente byte-genau mit der lokalen Kette. Voraussetzung: Bucket mit Versionierung und Object Lock COMPLIANCE, Bastion-Zugangsdaten ohne Lösch- und Bypass-Rechte (`docs/worm-s3.md`) |
 | Root auf dem Bastion | ab T Ereignisse unterdrücken | Lässt sich nicht verhindern. Die Lücke wird aber sichtbar: Senken-Heartbeats (§9.5) bleiben aus, das löst einen externen Alarm aus |
 
 Ziel ist **Manipulationsevidenz**, nicht Unveränderbarkeit. Wer die Maschine besitzt, kann Bytes ändern. Er kann es
@@ -340,9 +343,14 @@ aber nicht unbemerkt tun, sobald auch nur eine externe Kopie oder der Offline-Se
 Die Idee stammt von `systemd-journald` FSS, umgesetzt mit einer einfachen Schlüsselkette:
 
 - Beim Setup erzeugt Ferret `K_0` (32 Byte, zufällig) und zeigt ihn **einmalig** als **Verification Key** an, als Text und
-  QR-Code. Er gehört offline in einen Passwortmanager oder auf Papier. Ferret behält ihn nicht.
+  QR-Code. Er gehört offline in einen Passwortmanager oder auf Papier. Ferret behält ihn nicht und schreibt ihn nie auf
+  die Platte: Der Epochenplan beginnt eine Epoche vor dem Setup, `seal.key` enthält von Anfang an `K_1`. Ein Backup von
+  `seal.key` verrät `K_0` deshalb nie.
 - Pro Epoche (Standard 15 Minuten) gilt `K_{e+1} = HKDF-SHA-256(K_e, info="ferret/seal/evolve")`. Beim Wechsel
   überschreibt Ferret `K_e` in `seal.key` und synchronisiert mit `fsync`. Danach existiert nur noch der aktuelle Schlüssel.
+- Der Verification Key `fsk1:<K_0>:<start>:<Epochenlänge>` enthält auch den Epochenplan. Die Prüfung nimmt den Plan nur
+  aus ihm (ein bloßer `K_0` wird abgelehnt) und meldet jede Abweichung zu den Angaben in `audit.db` oder im Bundle.
+  Sonst könnte jemand mit gestohlenem `K_e` den Plan dort verschieben und die `epoch_ahead`-Prüfung aushebeln.
 - Wer aus `K_0` vorwärts ableitet, kann jedes Siegel prüfen. Wer `K_e` stiehlt, kann Siegel **ab** Epoche `e`
   fälschen, aber nicht davor, denn HKDF lässt sich nicht umkehren.
 - Ohne `K_0` bleibt die Prüfung der Hash-Kette und der signierten Checkpoints möglich, die Siegelprüfung entfällt.
@@ -355,7 +363,9 @@ Die Idee stammt von `systemd-journald` FSS, umgesetzt mit einer einfachen Schlü
 - Optional holt Ferret für jeden Checkpoint einen **RFC-3161-Zeitstempel** bei einer konfigurierten TSA. Das belegt
   unabhängig von der Uhr des Bastions, dass dieser Kettenstand zu diesem Zeitpunkt existierte.
 - Checkpoints gehen an alle Senken. Bei S3 mit Object Lock entsteht so eine WORM-Kette von Kettenköpfen, die der
-  Bastion selbst nicht mehr ändern kann.
+  Bastion selbst nicht mehr ändern kann – sofern Bucket und Zugangsdaten wie in `docs/worm-s3.md` eingerichtet sind
+  (Versionierung, COMPLIANCE, keine Lösch- und Bypass-Rechte). Überschriebene oder per Delete-Marker versteckte
+  Objekte erkennt `verify --against` an den Objektversionen.
 - Wird der Signing-Key rotiert, ist das ein Ereignis. Der neue öffentliche Schlüssel wird vom alten signiert.
 
 ### 9.5 Externe Senken
@@ -382,7 +392,10 @@ Die Idee stammt von `systemd-journald` FSS, umgesetzt mit einer einfachen Schlü
   älter als die Aufbewahrungsfrist. Davor schreibt er ein Ereignis `audit.retention.pruned` mit dem Bereich `seq` und
   dem letzten Hash.
 - Die Verifikation beginnt dann am ältesten erhaltenen Checkpoint. Dessen Hash ist der `prev` des ersten erhaltenen
-  Ereignisses. Checkpoints selbst werden nie gelöscht, sie sind klein.
+  Ereignisses. Zusätzlich muss das passende `audit.retention.pruned` (Bereich bis genau zu diesem Checkpoint, gleicher
+  Hash, plausibel zur Frist) in der erhaltenen Kette stehen. Fehlt es, wurde der Anfang der Kette außerhalb der
+  Retention gelöscht (`retention_unrecorded`), auch wenn ein gültiger Checkpoint ihn verankert. Checkpoints selbst
+  werden nie gelöscht, sie sind klein.
 - Lokal setzen SQLite-Trigger `UPDATE` und `DELETE` auf Ereignistabellen außer Kraft (`RAISE(ABORT)`), außer im
   Retention-Pfad, der eine eigene Verbindung mit gesetztem Pragma-Flag nutzt. Das ist nur Defense in Depth und schützt
   vor Fehlern, nicht vor Root.
@@ -408,9 +421,11 @@ Die Idee stammt von `systemd-journald` FSS, umgesetzt mit einer einfachen Schlü
 - **Export:** `ferret audit export --from 2026-11-01 --to 2026-11-30 -o nov.ferret-audit` erzeugt ein Bundle (tar):
   Ereignisse (JSONL), Checkpoints, TSA-Antworten, öffentliche Signing-Keys, Manifeste der Aufzeichnungen und optional die
   Aufzeichnungen selbst.
-- **Offline-Prüfung:** `ferret audit verify nov.ferret-audit [--seal-key K_0] [--against s3://bucket/prefix]` prüft
+- **Offline-Prüfung:** `ferret audit verify nov.ferret-audit [--seal-key fsk1:…] [--against s3://bucket/prefix]` prüft
   Kette, Signaturen, Zeitstempel und Siegel. Mit `--against` vergleicht es zusätzlich mit den WORM-Checkpoints und
-  erkennt so Tail-Truncation. Die Prüfung braucht keinen laufenden Server. Das Format wird in
+  erkennt so Tail-Truncation. Ein Bundle ist ein Schnappschuss: Verglichen wird nur sein Bereich; WORM-Daten nach dem
+  Export (bzw. nach `--to`) sind kein Truncation-Befund. Versiegelte Aufzeichnungen des Bereichs müssen im Bundle stehen,
+  außer der Export hat sie als auf dem Bastion fehlend vermerkt. Die Prüfung braucht keinen laufenden Server. Das Format wird in
   `docs/audit-format.md` versioniert dokumentiert, damit Dritte eigene Prüfer schreiben können.
 
 ## 10. Web-UI

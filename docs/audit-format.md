@@ -61,16 +61,18 @@ re-serialise from a typed structure.
 ### 2.2 Chain rules
 
 1. `seq` of the first event of a verified range is 1, or the range is anchored by a valid checkpoint
-   at `seq - 1` (§5, §9).
+   at `seq - 1` (§5) **and** the retained chain contains the `audit.retention.pruned` event that removed
+   the prefix (§9). Only a range export (a bundle with `from`/`to`, §7) may start at a checkpoint without
+   such a record.
 2. Each following event has `seq = previous seq + 1` and `prev = previous hash`.
 3. `epoch` never decreases.
-4. `ts` is assigned by the writer and never decreases.
+4. `ts` is assigned by the writer and never decreases (finding `ts_regression`).
 
 ## 3. Event types written by the audit layer
 
 | Type | `data` |
 |---|---|
-| `seal.rotated` | `reason` (`setup`, `epoch`, `catch-up`), `from_epoch`, `to_epoch`, `steps`; at setup also `fingerprint`, `start` (RFC 3339), `epoch_seconds` |
+| `seal.rotated` | `reason` (`setup`, `epoch`, `catch-up`), `from_epoch`, `to_epoch`, `steps`; at setup (`from_epoch` 0, `to_epoch` 1) also `fingerprint`, `start` (RFC 3339), `epoch_seconds` |
 | `key.rotated` | `reason` (`setup`, `rotation`, `registered`, `replaced`), `key_id`, `public`, `prev_key_id`, `statement`, `endorsement` (§5.1) |
 | `audit.checkpoint` | `seq`, `hash`, `ts`, `epoch`, `key_id`, `signature`, `reason` (`interval`, `events`, `segment`, `shutdown`, `manual`, `key-rotation`); `subject = {kind:"checkpoint", id:"<seq>"}` |
 | `audit.verify.result` | `ok`, `full`, `from`, `to`, `checked`, `took_ms`, `error?`, `broken_at?` |
@@ -87,7 +89,10 @@ The first two events of a new log are `seal.rotated` (setup) and `key.rotated` (
 
 - At setup Ferret draws `K_0` (32 random bytes) and shows the **verification key** once:
   `fsk1:<hex K_0>:<start>:<epoch_seconds>`, where `start` is the Unix time (seconds) at which epoch 0
-  begins and `epoch_seconds` the epoch length (default 900). Ferret does not keep `K_0`.
+  begins and `epoch_seconds` the epoch length (default 900). Ferret does not keep `K_0` and never writes
+  it to disk: `start` is set one epoch **before** the setup time, so the log begins in epoch 1 and the
+  first `seal.key` already holds `K_1` (epoch 0 contains no events). A backup of `seal.key` taken at any
+  time therefore never contains `K_0`.
 - `K_{e+1} = HKDF-SHA-256(IKM = K_e, salt = empty, info = "ferret/seal/evolve", L = 32)` (RFC 5869).
 - `epochAt(t) = floor((t − start) / epoch_seconds)` (0 before `start`).
 - The writer evolves the key to `epochAt(now)` before writing (after downtime: as many steps as needed)
@@ -102,6 +107,12 @@ earlier epoch than its seal was sealed with a later key: finding `epoch_ahead`).
 non-decreasing `ts` and `epoch` this means a history rewrite by someone who stole `K_e` at time T must move
 all rewritten events to timestamps ≥ T, which contradicts TSA timestamps (§5.4) and external copies.
 
+`epochAt` depends on `start` and `epoch_seconds`. A verifier therefore takes them **only from the
+verification key** (`fsk1:` carries both; a bare `K_0` is not accepted) and reports any difference to the
+schedule recorded in the input (`meta`/bundle `seal`, and the `seal.rotated` setup event) as
+`seal_key_mismatch`: whoever stole `K_e` could otherwise shift the schedule in the unprotected metadata so
+that resealed events appear to belong to later epochs.
+
 ### 4.3 Seal
 
 ```
@@ -111,7 +122,8 @@ seal = HMAC-SHA-256( K_epoch, "ferret/seal/v1" ‖ raw32(hash) )
 ### 4.4 `seal.key`
 
 `<data_dir>/seal.key`, mode 0600, JSON:
-`{"format":"ferret-seal-key/v1","epoch":E,"key":"<hex K_E>","start":S,"epoch_seconds":L,"fingerprint":"…"}`.
+`{"format":"ferret-seal-key/v1","epoch":E,"key":"<hex K_E>","start":S,"epoch_seconds":L,"fingerprint":"…"}`. `E ≥ 1`: the
+file never holds `K_0`.
 It is replaced atomically (write temp file, fsync, rename, fsync directory). It is intentionally not
 encrypted with the master key: it only has forward value. Note that file systems may keep old blocks;
 use an encrypted volume if that matters.
@@ -158,6 +170,11 @@ base64 (`tsa_token`). A verifier checks the CMS signature, that the imprint equa
 optionally the TSA certificate chain (extended key usage timeStamping) against its own roots, and then:
 checkpoint `ts` ≤ TSA time + 5 min, `ts` of event N ≤ TSA time + 5 min and `epoch` of event N ≤
 `epochAt(TSA time + 5 min)` (findings `tsa_invalid`, `tsa_anchor`).
+
+The request runs in the background (`tsa_state = pending`, timeout 15 s, then `done` or `failed`). A
+checkpoint left `pending` by a stop during the request is requested again at the next start (or marked
+`failed` if no TSA is configured any more). Sinks that wait for the token (S3) wait only while a request
+is actually running; the reason is shown as the sink's `last_error`.
 
 ## 6. External sinks
 
@@ -206,9 +223,10 @@ after every batch.
 
 ### 6.4 `s3` – S3-compatible storage with Object Lock
 
-Works with any S3-compatible store that implements Object Lock (AWS, MinIO, RustFS, Ceph RGW, B2).
-Only standard calls are used (GetObjectLockConfiguration, PutObject with retention, ListObjectsV2,
-GetObject), path-style addressing. Options: `endpoint` (host:port or URL), `region` (default
+Works with any S3-compatible store that implements versioning and Object Lock (AWS, MinIO, RustFS,
+Ceph RGW, B2). Only standard calls are used (GetObjectLockConfiguration, GetBucketVersioning, PutObject
+with retention and `If-None-Match: *`, ListObjectVersions, GetObject with `versionId`), path-style
+addressing. The required bucket setup and credentials are described in `docs/worm-s3.md`. Options: `endpoint` (host:port or URL), `region` (default
 `us-east-1`), `bucket`, `prefix`, `access_key`, `secret_key` (secret), `insecure` (plain http), `mode`
 (`COMPLIANCE` default, or `GOVERNANCE`), `retention_days` (default 365), `segment_seconds` (default 60),
 `heartbeat` (default false). When the sink is configured Ferret checks that Object Lock is `Enabled` on
@@ -220,14 +238,35 @@ Objects (`P` = prefix with a trailing `/`):
 | Object | Content |
 |---|---|
 | `P events/YYYY/MM/DD/HHMM/<first seq, 20 digits>-<last seq, 20 digits>.jsonl` | stored events of one segment window, one per line |
-| `P checkpoints/<seq, 20 digits>.json` | `{"format":"ferret-checkpoint-object/v1","checkpoint":<checkpoint record §7.2>,"public":"<base64 key>"}` (written after its TSA token, if any) |
+| `P checkpoints/<seq, 20 digits>.json` | `{"format":"ferret-checkpoint-object/v1","checkpoint":<checkpoint record §7.2>,"public":"<base64 key>"}` (written after its TSA request has finished, so it carries the token if there is one) |
 | `P keys/<key_id>.json` | key record (§7.2) |
 | `P heartbeat.json` | latest heartbeat (only with `heartbeat: true`, no retention) |
 
-`ferret audit verify --against s3://bucket/prefix` lists `checkpoints/`, verifies their signatures with the
-known keys, compares their hashes with the local chain and finds the highest event seq in `events/`. A WORM
-checkpoint or segment beyond the local chain end means the tail was truncated (finding `truncated`); a
-different hash at the same seq means history was rewritten (`external_mismatch`).
+Every object except `heartbeat.json` is written **once**: before the PUT the sink reads the key; an
+identical object (redelivery) is a no-op, a different one is never overwritten (the delivery fails with
+an error). The PUT carries `If-None-Match: *`; a store that answers it with `501 NotImplemented` is
+written without it (the sink detail `conditional_put` shows `false`). A segment object always holds the
+events `first … last` of its name; a redelivery after a crash may produce overlapping segments with other
+names, which must hold identical events.
+
+`ferret audit verify --against s3://bucket/prefix`:
+
+1. Checks that bucket versioning and Object Lock are enabled (`external_unprotected`; a GOVERNANCE default
+   retention is a warning). If the read credentials may not query this, a note says so.
+2. Lists **all object versions** under the prefix. Object Lock protects versions, not keys: a PUT to an
+   existing key adds a new current version, a DELETE without version id adds a delete marker. Per key the
+   **oldest** version is used. A key with a delete marker, or with further versions whose content (ETag,
+   size) differs from the oldest one, is an `external_mismatch` error that names the key; further
+   identical versions are a warning (redelivery by a store without conditional writes). Objects without
+   version id mean the bucket is not versioned (`external_unprotected`).
+3. Reads the checkpoints (all, or the newest N with `--against-latest N`) and verifies them like local
+   checkpoints (§8 step 2; the key must be known locally and trusted). A different hash at the same seq
+   means history was rewritten (`external_mismatch`).
+4. Downloads the segments that overlap the verified range (with `--against-latest N`: from the oldest
+   selected checkpoint on) and compares **every stored event byte for byte** with the local event of the
+   same seq (`external_mismatch`). A segment whose content does not match its name, or two segments with
+   different events for the same seq, are `external_mismatch` errors of the copy.
+5. A WORM checkpoint or segment beyond the local chain end means the tail was truncated (`truncated`).
 
 ## 7. Export bundle (`ferret-audit-bundle/v1`)
 
@@ -235,11 +274,11 @@ An uncompressed POSIX tar with these regular files, in this order:
 
 | Entry | Content |
 |---|---|
-| `manifest.json` | `{format, created, from?, to?, first_seq, last_seq, events, checkpoints, head:{seq,hash,ts}, seal:{fingerprint,start,epoch_seconds}, include_recordings, recordings:[ids]}`; `head` is the chain head at export time |
+| `manifest.json` | `{format, created, from?, to?, first_seq, last_seq, events, checkpoints, head:{seq,hash,ts}, seal:{fingerprint,start,epoch_seconds}, include_recordings, recordings:[ids], recordings_missing?:[ids]}`; `head` is the chain head at export time; `recordings_missing` lists the recordings of the range that did not exist on the bastion at export time (pruned or deleted). A verifier reports every recording with a `recording.sealed` event in the range that is neither in the bundle nor in `recordings_missing` as removed from the bundle (failure), and lists the missing ones |
 | `keys.json` | array of key records |
 | `checkpoints.jsonl` | checkpoint records with `seq ≤ last_seq`, ascending |
 | `events.jsonl` | stored events `first_seq … last_seq`, ascending |
-| `recordings/<id>/manifest.json` | for every recording with a `recording.checkpoint`/`recording.sealed` event in the range |
+| `recordings/<id>/manifest.json` | for every recording with a `recording.checkpoint`/`recording.sealed` event in the range that exists on the bastion |
 | `recordings/<id>/*.zst` | the chunks, only with `--include-recordings` |
 
 The requested time range is widened so the bundle verifies on its own: `first_seq` starts right after a
@@ -258,7 +297,7 @@ the `key.rotated` event).
 
 ## 8. Verification
 
-Inputs: an `audit.db` or a bundle, optionally `K_0`, pinned keys, TSA roots and external checkpoints.
+Inputs: an `audit.db` or a bundle, optionally the verification key (`fsk1:…`), pinned keys, TSA roots and external checkpoints.
 
 1. Keys (§5.1): key id matches the public key, statement matches the record, endorsement valid.
 2. Checkpoints: payload well-formed and consistent, signature valid with a trusted known key, TSA token
@@ -267,15 +306,29 @@ Inputs: an `audit.db` or a bundle, optionally `K_0`, pinned keys, TSA roots and 
    if a checkpoint exists at this seq its hash and epoch must equal the event's; every
    `audit.checkpoint` event must match an existing checkpoint record.
 4. Start: `seq` 1 with genesis `prev`, or a valid checkpoint at `first seq − 1` whose hash equals the
-   first event's `prev`.
+   first event's `prev`. Unless the input is a range export, a later event `audit.retention.pruned` must
+   then exist with `to_seq = checkpoint_seq = first seq − 1`, `last_hash` = the checkpoint's hash, a
+   `last_day` that is before the UTC day of (`ts` of the pruned event − `retention_days` days) and a
+   checkpoint signed no later than the pruned event (finding `retention_unrecorded`; `--min-retention-days`
+   additionally rejects shorter retention). External checkpoints or segments below the first event are
+   then expected; without a valid retention record they mean the prefix was deleted
+   (`external_mismatch`). A row in `retention_unlock` outside the retention transaction is reported as
+   `retention_unrecorded` as well.
 5. End: a checkpoint beyond the last event, or an external copy beyond it, means truncation. Without
-   external copies a truncated tail is undetectable; say so.
+   external copies a truncated tail is undetectable; say so. A bundle is a snapshot: external data is
+   compared within the bundle's range only. For a bundle with `to`, data beyond its end is expected (a
+   note); for a bundle without `to`, only external checkpoints signed – or segment events with a `ts` –
+   no later than the bundle's `created` time prove truncation, later data is a note. To detect truncation
+   of the live chain, verify `audit.db`.
+6. External checkpoints (§6.4) are used only if they are signed by a known, **trusted** key; unsigned
+   ones or ones signed by an untrusted key are errors and are not compared. With trust on first use the
+   report says that the keys came from the input.
 
 Finding codes (`ferret audit verify --json`): `seq_gap`, `seq_order`, `seq_mismatch` (row position ≠ `seq`),
 `hash_mismatch`, `prev_mismatch`, `malformed`, `seal_invalid`, `seal_key_mismatch`, `epoch_regression`,
-`epoch_ahead`, `start_unanchored`, `checkpoint_signature`, `checkpoint_mismatch`, `checkpoint_missing`,
+`epoch_ahead`, `ts_regression`, `start_unanchored`, `retention_unrecorded`, `checkpoint_signature`, `checkpoint_mismatch`, `checkpoint_missing`,
 `checkpoint_orphan`, `checkpoint_beyond_head`, `key_invalid`, `key_unendorsed`, `key_untrusted`,
-`key_unknown`, `tsa_invalid`, `tsa_anchor`, `truncated`, `external_mismatch`, `uncovered_tail` (warning:
+`key_unknown`, `tsa_invalid`, `tsa_anchor`, `truncated`, `external_mismatch`, `external_unprotected`, `uncovered_tail` (warning:
 newest events not yet covered by a checkpoint). Each finding has `severity` (`error`/`warning`), `seq` and a
 message. The result is OK if there is no error.
 
@@ -292,8 +345,10 @@ transaction (marker row in `retention_unlock`). This protects against bugs, not 
 
 Retention (`retention.audit_days`, default 365) removes whole UTC days only, from the oldest on, and only
 days whose last event is covered by a checkpoint at exactly that seq (written at every day boundary) and
-that all enabled sinks have received. It first records `audit.retention.pruned`. Afterwards verification
-starts at that checkpoint (§8 step 4). Checkpoints are kept forever.
+that all enabled sinks have received. It first records `audit.retention.pruned` (in the same chain, after
+the pruned range, so it is retained). Afterwards verification starts at that checkpoint and requires that
+record (§8 step 4): deleting a prefix without it – for example with the `retention_unlock` marker, which
+anyone with write access to `audit.db` can insert – is detected. Checkpoints are kept forever.
 
 ## 10. Recordings (`ferret-recording/v1`)
 
@@ -356,6 +411,13 @@ keys `recording`, `dir` (relative, e.g. `2026/11/rec_…`), `mode`, `head` (cast
 2. Per track, walk the chunks with contiguous indices 1..n; check file name, decompressed size, `sha256`
    and `head`; then `head` and `bytes` of the track.
 3. Every `*.zst` file must be listed in the manifest.
-4. Compare `cast.head` and `events.head` with the `recording.sealed` event at `sealed_seq` in the
-   verified audit chain (for unsealed recordings: the latest `recording.checkpoint`, covering the chunks
-   given by `chunks`/`event_chunks`).
+4. Find the `recording.sealed` event of the recording (`subject.id` = recording id, `session` = the
+   manifest's `session_id`) in the **verified audit chain** – not via the manifest's `sealed_seq`, which
+   is not authenticated – and compare `head`, `events_head`, `chunks`, `event_chunks`, `bytes` and
+   `event_bytes` with the recomputed tracks. More than one `recording.sealed` event, or a manifest
+   `sealed_seq` that differs from the event's seq, is an error. Only a match is a verified recording.
+5. Without a `recording.sealed` event the recording is **not verified**: if the latest
+   `recording.checkpoint` matches the first `chunks`/`event_chunks` chunks (their `head` values), those are
+   anchored and the rest is unprotected (`partial`, e.g. a running or crashed session); without any
+   matching event it is `unverified`. Anyone with write access to the recordings can recompute a
+   consistent manifest, so steps 1–3 alone prove nothing.

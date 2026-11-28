@@ -43,6 +43,9 @@ type BundleManifest struct {
 	Seal              BundleSeal `json:"seal"`
 	IncludeRecordings bool       `json:"include_recordings"`
 	Recordings        []string   `json:"recordings"`
+	// RecordingsMissing lists the recordings of the range that were not on the bastion at export
+	// time (pruned, deleted or never written); they are not in the bundle.
+	RecordingsMissing []string `json:"recordings_missing,omitempty"`
 }
 
 // BundleSeal carries the public seal parameters.
@@ -236,6 +239,22 @@ func exportDB(ctx context.Context, db *sql.DB, o ExportOptions, w io.Writer) err
 		t := o.To.UTC()
 		m.To = &t
 	}
+	present := map[string]string{}
+	for _, id := range ids {
+		if o.RecordingsDir == "" {
+			m.RecordingsMissing = append(m.RecordingsMissing, id)
+			continue
+		}
+		rdir, err := findRecordingDir(o.RecordingsDir, id)
+		if errors.Is(err, fs.ErrNotExist) {
+			m.RecordingsMissing = append(m.RecordingsMissing, id)
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		present[id] = rdir
+	}
 	tw := tar.NewWriter(w)
 	mb, _ := json.MarshalIndent(m, "", "  ")
 	if err := tarBytes(tw, bundleManifest, mb); err != nil {
@@ -250,12 +269,12 @@ func exportDB(ctx context.Context, db *sql.DB, o ExportOptions, w io.Writer) err
 			return err
 		}
 	}
-	if o.RecordingsDir != "" {
-		for _, id := range ids {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if err := exportRecording(tw, o.RecordingsDir, id, o.IncludeRecordings); err != nil {
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if rdir, ok := present[id]; ok {
+			if err := exportRecording(tw, rdir, id, o.IncludeRecordings); err != nil {
 				return err
 			}
 		}
@@ -332,14 +351,7 @@ func validRecordingID(id string) bool {
 	return true
 }
 
-func exportRecording(tw *tar.Writer, dir, id string, all bool) error {
-	rdir, err := findRecordingDir(dir, id)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil // pruned or never written (metadata only)
-	}
-	if err != nil {
-		return err
-	}
+func exportRecording(tw *tar.Writer, rdir, id string, all bool) error {
 	entries, err := os.ReadDir(rdir)
 	if err != nil {
 		return err
@@ -395,6 +407,9 @@ func ExtractBundle(r io.Reader, dir string) error {
 	}
 	return nil
 }
+
+// ReadBundleManifest reads manifest.json of an extracted bundle.
+func ReadBundleManifest(dir string) (*BundleManifest, error) { return readBundleManifest(dir) }
 
 func readBundleManifest(dir string) (*BundleManifest, error) {
 	b, err := os.ReadFile(filepath.Join(dir, bundleManifest))

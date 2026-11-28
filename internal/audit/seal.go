@@ -59,22 +59,31 @@ func SealFingerprint(k0 []byte) string {
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
-// newSeal creates a fresh K_0 and writes it as epoch 0 to path. It returns the state and K_0
-// (which the caller shows once and then wipes).
+// newSeal creates a fresh K_0 and returns the state and K_0 (which the caller shows once and then
+// wipes). K_0 itself is never written to disk: the schedule starts one epoch before now, so the
+// log begins in epoch 1 and seal.key holds K_1 from the first write on. A backup of seal.key
+// taken at any time therefore never contains K_0, which would let its holder reseal everything.
 func newSeal(path string, now time.Time, length time.Duration) (*sealState, []byte, error) {
 	k0 := make([]byte, 32)
 	if _, err := rand.Read(k0); err != nil {
 		return nil, nil, err
 	}
+	k1, err := evolveKey(k0)
+	if err != nil {
+		wipe(k0)
+		return nil, nil, err
+	}
 	s := &sealState{
 		path:        path,
-		key:         append([]byte(nil), k0...),
-		start:       now.UTC().Truncate(time.Second),
+		key:         k1,
+		epoch:       1,
+		start:       now.UTC().Truncate(time.Second).Add(-length),
 		length:      length,
 		fingerprint: SealFingerprint(k0),
 	}
-	if err := s.write(s.key, 0); err != nil {
+	if err := s.write(s.key, 1); err != nil {
 		wipe(k0)
+		wipe(k1)
 		return nil, nil, err
 	}
 	return s, k0, nil
@@ -177,27 +186,26 @@ func FormatVerificationKey(k0 []byte, start time.Time, length time.Duration) str
 	return fmt.Sprintf("%s:%s:%d:%d", verificationKeyPrefix, hex.EncodeToString(k0), start.Unix(), int64(length/time.Second))
 }
 
-// VerificationKey is a parsed seal verification key.
+// VerificationKey is a parsed seal verification key. It always carries the epoch schedule: the
+// schedule decides which epoch an event's timestamp belongs to (epoch_ahead), so it must come from
+// the offline key, never from the data under test.
 type VerificationKey struct {
-	K0 []byte
-	// Start and Length are zero if only the bare 64 hex K_0 was given.
+	K0     []byte
 	Start  time.Time
 	Length time.Duration
 }
 
-// ParseVerificationKey accepts "fsk1:<hex>:<start>:<seconds>" or a bare 64 hex character K_0.
+// ParseVerificationKey accepts only the full verification key "fsk1:<hex K_0>:<start>:<seconds>".
+// A bare K_0 is rejected: with it the epoch schedule would have to be taken from audit.db or the
+// bundle, where whoever stole a later epoch key could shift it.
 func ParseVerificationKey(s string) (*VerificationKey, error) {
 	s = strings.TrimSpace(s)
-	if len(s) == 64 {
-		k, err := hex.DecodeString(strings.ToLower(s))
-		if err != nil {
-			return nil, errors.New("seal key: invalid hex")
-		}
-		return &VerificationKey{K0: k}, nil
-	}
 	parts := strings.Split(s, ":")
 	if len(parts) != 4 || parts[0] != verificationKeyPrefix {
-		return nil, errors.New(`seal key: expected "fsk1:<hex>:<start>:<epoch seconds>" or 64 hex characters`)
+		if len(s) == 64 {
+			return nil, errors.New(`seal key: a bare K_0 is not accepted; use the full verification key "fsk1:<hex>:<start>:<epoch seconds>" shown at setup`)
+		}
+		return nil, errors.New(`seal key: expected "fsk1:<hex>:<start>:<epoch seconds>"`)
 	}
 	k, err := hex.DecodeString(strings.ToLower(parts[1]))
 	if err != nil || len(k) != 32 {
@@ -205,7 +213,7 @@ func ParseVerificationKey(s string) (*VerificationKey, error) {
 	}
 	start, err1 := strconv.ParseInt(parts[2], 10, 64)
 	secs, err2 := strconv.ParseInt(parts[3], 10, 64)
-	if err1 != nil || err2 != nil || secs <= 0 {
+	if err1 != nil || err2 != nil || secs <= 0 || start < 0 {
 		return nil, errors.New("seal key: invalid epoch schedule")
 	}
 	return &VerificationKey{K0: k, Start: time.Unix(start, 0).UTC(), Length: time.Duration(secs) * time.Second}, nil

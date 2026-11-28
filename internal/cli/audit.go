@@ -122,6 +122,7 @@ type verifyFlags struct {
 	s3                                      audit.S3Location
 	jsonOut                                 bool
 	latest                                  int
+	minRetention                            int
 }
 
 func firstEnv(keys ...string) string {
@@ -150,7 +151,7 @@ FERRET_SEAL_KEY or --seal-key-file to keep it out of the shell history.`,
 		RunE: func(cmd *cobra.Command, args []string) error { return runVerify(cmd, args[0], &f) },
 	}
 	fl := c.Flags()
-	fl.StringVar(&f.sealKey, "seal-key", "", "verification key (fsk1:… or 64 hex K_0)")
+	fl.StringVar(&f.sealKey, "seal-key", "", "verification key fsk1:… as shown at setup")
 	fl.StringVar(&f.sealKeyFile, "seal-key-file", "", "file containing the verification key")
 	fl.StringSliceVar(&f.trustKeys, "trust-key", nil, "pin an audit signing public key (base64); successors endorsed by it are trusted")
 	fl.StringVar(&f.tsaRoots, "tsa-roots", "", "PEM file with trusted TSA root certificates")
@@ -161,13 +162,14 @@ FERRET_SEAL_KEY or --seal-key-file to keep it out of the shell history.`,
 	fl.StringVar(&f.s3.SecretKey, "s3-secret-key", "", "S3 secret key (prefer the environment)")
 	fl.BoolVar(&f.s3.Insecure, "s3-insecure", false, "plain http to the S3 endpoint")
 	fl.IntVar(&f.latest, "against-latest", 0, "compare only the newest N WORM checkpoints (0 = all)")
+	fl.IntVar(&f.minRetention, "min-retention-days", 0, "reject retention records that pruned with fewer days")
 	fl.BoolVar(&f.jsonOut, "json", false, "print the report as JSON")
 	return c
 }
 
 func runVerify(cmd *cobra.Command, input string, f *verifyFlags) error {
 	ctx := cmd.Context()
-	opts := audit.VerifyOptions{TrustedKeys: f.trustKeys, CollectRecordings: true}
+	opts := audit.VerifyOptions{TrustedKeys: f.trustKeys, CollectRecordings: true, MinRetentionDays: f.minRetention}
 	sk := f.sealKey
 	if sk == "" && f.sealKeyFile != "" {
 		b, err := os.ReadFile(f.sealKeyFile)
@@ -197,36 +199,45 @@ func runVerify(cmd *cobra.Command, input string, f *verifyFlags) error {
 		}
 		opts.TSARoots = pool
 	}
+	var loc *audit.S3Location
 	if f.against != "" {
 		u, err := url.Parse(f.against)
 		if err != nil || u.Scheme != "s3" || u.Host == "" {
 			return errors.New("--against must be s3://bucket/prefix")
 		}
-		loc := f.s3
-		loc.Bucket, loc.Prefix = u.Host, strings.TrimPrefix(u.Path, "/")
-		if loc.Endpoint == "" {
-			loc.Endpoint = firstEnv("FERRET_S3_ENDPOINT")
+		l := f.s3
+		l.Bucket, l.Prefix = u.Host, strings.TrimPrefix(u.Path, "/")
+		if l.Endpoint == "" {
+			l.Endpoint = firstEnv("FERRET_S3_ENDPOINT")
 		}
-		if loc.Region == "" {
-			loc.Region = firstEnv("FERRET_S3_REGION", "AWS_REGION")
+		if l.Region == "" {
+			l.Region = firstEnv("FERRET_S3_REGION", "AWS_REGION")
 		}
-		if loc.AccessKey == "" {
-			loc.AccessKey = firstEnv("FERRET_S3_ACCESS_KEY", "AWS_ACCESS_KEY_ID")
+		if l.AccessKey == "" {
+			l.AccessKey = firstEnv("FERRET_S3_ACCESS_KEY", "AWS_ACCESS_KEY_ID")
 		}
-		if loc.SecretKey == "" {
-			loc.SecretKey = firstEnv("FERRET_S3_SECRET_KEY", "AWS_SECRET_ACCESS_KEY")
+		if l.SecretKey == "" {
+			l.SecretKey = firstEnv("FERRET_S3_SECRET_KEY", "AWS_SECRET_ACCESS_KEY")
 		}
-		if !loc.Insecure && firstEnv("FERRET_S3_INSECURE") == "1" {
-			loc.Insecure = true
+		if !l.Insecure && firstEnv("FERRET_S3_INSECURE") == "1" {
+			l.Insecure = true
 		}
-		if loc.Endpoint == "" {
-			loc.Endpoint = "s3.amazonaws.com"
+		if l.Endpoint == "" {
+			l.Endpoint = "s3.amazonaws.com"
 		}
-		ext, maxSeq, err := audit.FetchS3(ctx, loc, f.latest)
+		loc = &l
+	}
+	// fetch reads the WORM copy, limited to the segments that can overlap the input.
+	fetch := func(from, to int64) error {
+		if loc == nil {
+			return nil
+		}
+		c, err := audit.FetchS3(ctx, *loc, audit.FetchOptions{Latest: f.latest, FromSeq: from, ToSeq: to})
 		if err != nil {
 			return fmt.Errorf("--against: %w", err)
 		}
-		opts.External, opts.ExternalMaxSeq = ext, maxSeq
+		c.Apply(&opts)
+		return nil
 	}
 
 	isDB, err := isSQLite(input)
@@ -234,9 +245,15 @@ func runVerify(cmd *cobra.Command, input string, f *verifyFlags) error {
 		return err
 	}
 	var rep *audit.Report
-	var recChecks []string
-	var recErrs []string
+	var recChecks, recErrs, recMissing []string
 	if isDB {
+		first, _, err := audit.SeqRange(ctx, input)
+		if err != nil {
+			return err
+		}
+		if err := fetch(max(first-1, 0), 0); err != nil {
+			return err
+		}
 		rep, err = audit.VerifyDB(ctx, input, opts)
 		if err != nil {
 			return err
@@ -256,28 +273,35 @@ func runVerify(cmd *cobra.Command, input string, f *verifyFlags) error {
 		if err != nil {
 			return err
 		}
-		var m *audit.BundleManifest
+		m, err := audit.ReadBundleManifest(dir)
+		if err != nil {
+			return err
+		}
+		if err := fetch(max(m.FirstSeq-1, 0), m.LastSeq+1); err != nil {
+			return err
+		}
 		rep, m, err = audit.VerifyBundleDir(ctx, dir, opts)
 		if err != nil {
 			return err
 		}
-		recChecks, recErrs = verifyBundleRecordings(dir, m, rep)
+		recChecks, recErrs, recMissing = verifyBundleRecordings(dir, m, rep)
 	}
 	ok := rep.OK && len(recErrs) == 0
 	if f.jsonOut {
 		out := struct {
 			*audit.Report
-			OK               bool     `json:"ok"`
-			RecordingsOK     []string `json:"recordings_ok,omitempty"`
-			RecordingsFailed []string `json:"recordings_failed,omitempty"`
-		}{rep, ok, recChecks, recErrs}
+			OK                bool     `json:"ok"`
+			RecordingsOK      []string `json:"recordings_ok,omitempty"`
+			RecordingsFailed  []string `json:"recordings_failed,omitempty"`
+			RecordingsMissing []string `json:"recordings_missing,omitempty"`
+		}{rep, ok, recChecks, recErrs, recMissing}
 		enc := json.NewEncoder(cmd.OutOrStdout())
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(out); err != nil {
 			return err
 		}
 	} else {
-		printReport(cmd.OutOrStdout(), input, rep, recChecks, recErrs)
+		printReport(cmd.OutOrStdout(), input, rep, recChecks, recErrs, recMissing)
 	}
 	if !ok {
 		return errors.New("verification FAILED")
@@ -296,12 +320,31 @@ func isSQLite(path string) (bool, error) {
 	return bytes.Equal(hdr[:n], []byte("SQLite format 3\x00")), nil
 }
 
-// verifyBundleRecordings checks the recordings in a bundle against their recording.sealed events.
-func verifyBundleRecordings(dir string, m *audit.BundleManifest, rep *audit.Report) (ok, failed []string) {
+// verifyBundleRecordings checks the recordings in a bundle against their recording.sealed events
+// in the verified chain: chunk chains (with --include-recordings) and heads, chunk counts and sizes.
+// The recording manifests are not authenticated and never decide the result.
+//
+// Every recording sealed in the verified range must be in the bundle, unless the export recorded it
+// as absent on the bastion (missing: reported, but not a failure).
+func verifyBundleRecordings(dir string, m *audit.BundleManifest, rep *audit.Report) (ok, failed, missing []string) {
 	root := filepath.Join(dir, "recordings")
 	entries, err := os.ReadDir(root)
-	if err != nil {
-		return nil, nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, []string{err.Error()}, nil
+	}
+	absent := map[string]bool{}
+	for _, id := range m.RecordingsMissing {
+		absent[id] = true
+	}
+	for id, seal := range rep.Recordings {
+		if _, err := os.Stat(filepath.Join(root, id, recording.ManifestFile)); err == nil {
+			continue
+		}
+		if absent[id] {
+			missing = append(missing, fmt.Sprintf("%s (sealed at seq %d): not on the bastion at export time (pruned or deleted)", id, seal.Seq))
+		} else {
+			failed = append(failed, fmt.Sprintf("%s: sealed at seq %d but missing from the bundle (removed after the export)", id, seal.Seq))
+		}
 	}
 	for _, e := range entries {
 		if !e.IsDir() {
@@ -309,54 +352,49 @@ func verifyBundleRecordings(dir string, m *audit.BundleManifest, rep *audit.Repo
 		}
 		id := e.Name()
 		rdir := filepath.Join(root, id)
+		var anchors []recording.Anchor
+		if seal, sealed := rep.Recordings[id]; sealed {
+			anchors = append(anchors, recording.AnchorFromSeal(id, seal))
+		}
+		var res *recording.VerifyResult
 		var man *recording.Manifest
 		if m.IncludeRecordings {
-			res, mm, err := recording.VerifyDir(rdir)
-			if err != nil {
-				failed = append(failed, fmt.Sprintf("%s: %v", id, err))
-				continue
-			}
-			if !res.OK {
-				failed = append(failed, fmt.Sprintf("%s: %s", id, res.Error))
-				continue
-			}
-			man = mm
-		} else {
-			mm, err := recording.ReadManifest(rdir)
-			if err != nil {
-				failed = append(failed, fmt.Sprintf("%s: %v", id, err))
-				continue
-			}
-			man = mm
+			res, man, err = recording.VerifyAnchored(rdir, anchors)
+		} else if man, err = recording.ReadManifest(rdir); err == nil {
+			res = recording.VerifyManifest(man, anchors)
 		}
-		seal, sealed := rep.Recordings[id]
 		switch {
-		case !sealed:
+		case err != nil:
+			failed = append(failed, fmt.Sprintf("%s: %v", id, err))
+		case man.ID != id:
+			failed = append(failed, fmt.Sprintf("%s: the manifest belongs to recording %s", id, man.ID))
+		case len(anchors) == 0:
 			failed = append(failed, fmt.Sprintf("%s: no recording.sealed event in the verified range", id))
-		case man.ID != id || man.Cast.Head != seal.Head || (seal.EventsHead != "" && man.Events.Head != seal.EventsHead):
-			failed = append(failed, fmt.Sprintf("%s: heads differ from the recording.sealed event at seq %d", id, seal.Seq))
+		case !res.OK:
+			failed = append(failed, fmt.Sprintf("%s: %s", id, res.Error))
 		default:
 			what := "manifest"
 			if m.IncludeRecordings {
 				what = "chunks"
 			}
-			ok = append(ok, fmt.Sprintf("%s (%s, sealed at seq %d)", id, what, seal.Seq))
+			ok = append(ok, fmt.Sprintf("%s (%s, sealed at seq %d)", id, what, res.SealedSeq))
 		}
 	}
 	sort.Strings(ok)
 	sort.Strings(failed)
-	return ok, failed
+	sort.Strings(missing)
+	return ok, failed, missing
 }
 
-func printReport(w io.Writer, input string, r *audit.Report, recOK, recFailed []string) {
+func printReport(w io.Writer, input string, r *audit.Report, recOK, recFailed, recMissing []string) {
 	fmt.Fprintf(w, "Ferret audit verification: %s\n", input)
 	fmt.Fprintf(w, "  events      %d (seq %d–%d), head %s\n", r.Events, r.FirstSeq, r.LastSeq, short(r.Head.Hash))
 	fmt.Fprintf(w, "  checkpoints %d verified of %d, TSA tokens %d verified of %d\n", r.CheckpointsVerified, r.Checkpoints, r.TSAVerified, r.TSATokens)
 	if r.SealChecked {
 		fmt.Fprintf(w, "  seals       %d verified\n", r.SealsVerified)
 	}
-	if r.ExternalCheckpoints > 0 {
-		fmt.Fprintf(w, "  external    %d WORM checkpoints compared\n", r.ExternalCheckpoints)
+	if r.ExternalCheckpoints > 0 || r.ExternalEvents > 0 {
+		fmt.Fprintf(w, "  external    %d WORM checkpoints and %d WORM events compared\n", r.ExternalCheckpoints, r.ExternalEvents)
 	}
 	for _, k := range r.Keys {
 		state := "trusted"
@@ -373,6 +411,9 @@ func printReport(w io.Writer, input string, r *audit.Report, recOK, recFailed []
 	}
 	for _, s := range recFailed {
 		fmt.Fprintf(w, "  recording   FAILED %s\n", s)
+	}
+	for _, s := range recMissing {
+		fmt.Fprintf(w, "  recording   NOT INCLUDED %s\n", s)
 	}
 	for _, f := range r.Findings {
 		fmt.Fprintf(w, "  %s\n", f)

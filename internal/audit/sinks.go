@@ -392,6 +392,7 @@ func (w *sinkWorker) run(ctx context.Context) {
 		err = w.s.deliver(dctx, batch)
 		cancel()
 		if errors.Is(err, errNotReady) {
+			w.notReady(err)
 			if !waitTimer(ctx, time.Second, hb.C, w.sendHeartbeat) {
 				return
 			}
@@ -464,6 +465,20 @@ func (w *sinkWorker) fail(ctx context.Context, err error) {
 	}
 	_, _ = w.l.db.ExecContext(context.Background(), `UPDATE sink_cursors SET last_error=?, last_attempt=?, failures=? WHERE sink_id=?`,
 		msg, w.l.now().UTC().Format(timeFormat), n, w.cfg.ID)
+}
+
+// notReady surfaces why a sink is waiting (without counting a failure); the lag monitor turns a
+// long wait into audit.sink.lag with this last_error.
+func (w *sinkWorker) notReady(err error) {
+	msg := err.Error()
+	w.mu.Lock()
+	changed := w.lastErr != msg
+	w.lastErr = msg
+	w.mu.Unlock()
+	if changed {
+		_, _ = w.l.db.ExecContext(context.Background(), `UPDATE sink_cursors SET last_error=?, last_attempt=? WHERE sink_id=?`,
+			msg, w.l.now().UTC().Format(timeFormat), w.cfg.ID)
+	}
 }
 
 func (w *sinkWorker) advance(ctx context.Context, seq int64) error {

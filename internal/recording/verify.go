@@ -32,9 +32,10 @@ func equalHex(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), [
 // VerifyDir verifies a recording directory without a Store: it reads manifest.json, recomputes
 // both chunk chains from the chunk files and checks every chunk's size, SHA-256 and head as well
 // as the track heads. It also reports chunk files on disk that the manifest does not list.
-// The returned manifest's heads are trustworthy only if res.OK; they must then be compared with
-// the recording.sealed (or latest recording.checkpoint) event in the audit chain.
-// err is non-nil only if the manifest cannot be read at all.
+// res.OK (Status StatusUnanchored) only means the chunks are consistent with the manifest, which
+// anyone with write access can recompute: the heads must then be compared with the
+// recording.sealed (or latest recording.checkpoint) event in the audit chain, see VerifyAnchored.
+// SealedSeq is never filled from the manifest. err is non-nil only if the manifest cannot be read.
 func VerifyDir(dir string) (*VerifyResult, *Manifest, error) {
 	m, err := ReadManifest(dir)
 	if err != nil {
@@ -43,7 +44,7 @@ func VerifyDir(dir string) (*VerifyResult, *Manifest, error) {
 	res := verify(dir, m)
 	if res.OK {
 		if err := checkUnlisted(dir, m); err != nil {
-			res.OK = false
+			res.OK, res.Status = false, StatusFailed
 			res.Error = err.Error()
 		}
 	}
@@ -51,7 +52,7 @@ func VerifyDir(dir string) (*VerifyResult, *Manifest, error) {
 }
 
 func verify(dir string, m *Manifest) *VerifyResult {
-	res := &VerifyResult{Head: m.Cast.Head, SealedSeq: m.SealedSeq}
+	res := &VerifyResult{Head: m.Cast.Head, Status: StatusFailed}
 	fail := func(err error) *VerifyResult {
 		res.OK = false
 		res.Error = err.Error()
@@ -106,7 +107,7 @@ func verify(dir string, m *Manifest) *VerifyResult {
 			return fail(fmt.Errorf("%s: byte count %d, manifest says %d", tr.name, total, tr.t.Bytes))
 		}
 	}
-	res.OK = true
+	res.OK, res.Status = true, StatusUnanchored
 	return res
 }
 

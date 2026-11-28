@@ -98,6 +98,12 @@ func (s *dbSource) checkpoints(ctx context.Context, from int64) iter.Seq2[*check
 	}
 }
 
+func (s *dbSource) retentionUnlocked(ctx context.Context) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM retention_unlock`).Scan(&n)
+	return n > 0, err
+}
+
 // dirSource reads an extracted export bundle (docs/audit-format.md §7).
 type dirSource struct {
 	dir      string
@@ -278,6 +284,18 @@ func OpenReadOnly(path string) (*sql.DB, error) {
 	return db, nil
 }
 
+// SeqRange returns the lowest and highest event seq of an audit.db (read-only; 0, 0 if empty).
+func SeqRange(ctx context.Context, path string) (first, last int64, err error) {
+	db, err := OpenReadOnly(path)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer db.Close()
+	var a, b sql.NullInt64
+	err = db.QueryRowContext(ctx, `SELECT min(seq), max(seq) FROM events`).Scan(&a, &b)
+	return a.Int64, b.Int64, err
+}
+
 // VerifyDB verifies an audit.db file offline (read-only).
 func VerifyDB(ctx context.Context, path string, opts VerifyOptions) (*Report, error) {
 	db, err := OpenReadOnly(path)
@@ -294,6 +312,14 @@ func VerifyBundleDir(ctx context.Context, dir string, opts VerifyOptions) (*Repo
 	if err != nil {
 		return nil, nil, err
 	}
+	// A range export starts wherever the requested range begins; its prefix is out of scope.
+	if m.From != nil || m.To != nil {
+		opts.RangeStart = true
+	}
+	// Compare with external copies only within the bundle: a limited end is expected, and data
+	// written after the export is no evidence of truncation.
+	opts.RangeEnd = m.To != nil
+	opts.SnapshotAt = m.Created
 	rep, err := verifyChain(ctx, &dirSource{dir: dir, manifest: m}, opts)
 	return rep, m, err
 }

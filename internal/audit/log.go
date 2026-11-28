@@ -109,6 +109,9 @@ type Log struct {
 	pendingRT *rotation
 	tsaURL    string
 
+	tsaMu       sync.Mutex
+	tsaInFlight map[int64]bool // checkpoints whose RFC 3161 request is running
+
 	k0        []byte // K_0, kept only until SealSetup has shown it
 	firstTime bool
 
@@ -168,6 +171,12 @@ func open(ctx context.Context, o Options, t tuning) (*Log, error) {
 		l.bgCancel()
 		db.Close()
 		return nil, err
+	}
+	if err := l.recoverTSA(ctx); err != nil {
+		l.bgCancel()
+		l.bg.Wait()
+		db.Close()
+		return nil, fmt.Errorf("audit: recover pending timestamps: %w", err)
 	}
 	return l, nil
 }
@@ -247,7 +256,7 @@ func (l *Log) init(ctx context.Context) error {
 			Type: TSealRotated, Severity: SevNotice, Actor: systemActor(),
 			Subject: &Subject{Kind: "key", ID: "seal", Name: "seal"},
 			Data: map[string]any{
-				"reason": "setup", "from_epoch": 0, "to_epoch": 0, "steps": 0,
+				"reason": "setup", "from_epoch": 0, "to_epoch": l.seal.epoch, "steps": l.seal.epoch,
 				"fingerprint": l.seal.fingerprint, "start": l.seal.start.Format(time.RFC3339),
 				"epoch_seconds": int64(l.seal.length / time.Second),
 			},
