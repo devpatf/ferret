@@ -13,6 +13,11 @@
 .bar i { display: block; height: 100%; background: var(--accent); transform-origin: left; transition: transform 1s linear; }
 .low .bar i { background: var(--warn); }
 .kv { margin-bottom: 22px; }
+.ack { display: grid; gap: 10px; padding: 16px; margin-bottom: 18px; border-radius: 10px; border: 1px solid color-mix(in oklab, var(--warn) 45%, var(--line)); background: color-mix(in oklab, var(--warn) 8%, var(--surface)); }
+.ackHead { display: flex; align-items: center; gap: 8px; color: var(--warn); }
+.ackHead b { color: var(--fg); }
+.ack p { margin: 0; color: var(--fg-muted); font-size: 13.5px; }
+.ackIp { font: 500 24px/1.2 var(--mono); color: var(--fg); letter-spacing: .02em; overflow-wrap: anywhere; }
 .acts { display: flex; gap: 10px; flex-wrap: wrap; }
 .fine { font-size: 12.5px; color: var(--fg-subtle); margin: 12px 0 0; }
 .path { margin-top: 18px; }

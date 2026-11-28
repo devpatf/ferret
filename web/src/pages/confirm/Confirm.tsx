@@ -9,7 +9,7 @@ import { api, isApiError } from "../../api/client";
 import { q, V1 } from "../../api/queries";
 import type { FlowOptions, LoginApprovalView } from "../../api/types";
 import { useT, type TFunc } from "../../i18n";
-import { Avatar, Button, Card, DecisionBox, ExplainPath, FingerprintChip, Icon, Kv, Notice, Skeleton, Tag, cx, type Step } from "../../ui";
+import { Avatar, Button, Card, Checkbox, DecisionBox, ExplainPath, FingerprintChip, Icon, Kv, Notice, Skeleton, Tag, cx, type Step } from "../../ui";
 import { clock, hms } from "../../lib/fmt";
 import { useDocumentTitle, useNow } from "../../lib/hooks";
 import { getAssertion, webauthnSupported } from "../../lib/webauthn";
@@ -26,6 +26,8 @@ export default function Confirm() {
   const now = useNow();
   const [phase, setPhase] = useState<Phase>("idle");
   const [err, setErr] = useState("");
+  // the browser is not on the SSH client's address: the user has to confirm that address explicitly
+  const [ack, setAck] = useState(false);
   const [firstSeen, setFirstSeen] = useState(0);
   useEffect(() => {
     if (ap.data && !firstSeen) setFirstSeen(Date.now());
@@ -40,24 +42,34 @@ export default function Confirm() {
   const decided: Phase | null = a?.status === "approved" ? "approved" : a?.status === "denied" ? "denied" : null;
   const shown: Phase = phase === "idle" && decided ? decided : phase;
   const expired = !!a && (left <= 0 || a.status === "expired" || a.status === "canceled") && shown !== "approved" && shown !== "denied";
+  const needAck = !!a && a.purpose === "login" && !a.same_ip;
   const provider = me.user.source.startsWith("oidc:") ? me.user.source.slice(5) : system.data?.providers[0]?.id;
 
   const approve = async () => {
     setErr("");
     try {
-      let body: Record<string, unknown> = {};
+      const body: Record<string, unknown> = {};
+      if (needAck) body.acknowledge_source_ip = a!.source_ip;
       if (webauthnSupported() && me.mfa.passkeys > 0) {
         setPhase("passkey");
         const begin = await api.post<FlowOptions>(`${V1}/auth/webauthn/begin`, {}, { reauth: false });
         const credential = await getAssertion(begin);
-        body = { webauthn: { flow_id: begin.flow_id, credential } };
+        body.webauthn = { flow_id: begin.flow_id, credential };
       }
       setPhase("sending");
-      await api.post(`${V1}/approvals/${encodeURIComponent(code)}/approve`, body, { reauth: false, authRedirect: false });
+      // Without a fresh proof (passkey, or a sign-in with a second factor ≤ 5 min) the server answers
+      // reauth_required: local accounts get the re-auth dialog and the request is retried once, SSO
+      // accounts sign in again at the IdP and come back here.
+      await api.post(`${V1}/approvals/${encodeURIComponent(code)}/approve`, body, { reauth: !sso, authRedirect: false });
       setPhase("approved");
     } catch (e) {
       if (isApiError(e, "reauth_required")) {
-        setPhase("sso");
+        if (sso) {
+          setPhase("sso");
+          return;
+        }
+        setPhase("error");
+        setErr(me.mfa.totp || me.mfa.passkeys > 0 ? t("confirm.needFresh") : t("confirm.needFactor"));
         return;
       }
       setPhase("error");
@@ -127,6 +139,10 @@ export default function Confirm() {
               steps={steps}
               onApprove={approve}
               onDeny={deny}
+              needAck={needAck}
+              passkey={webauthnSupported() && me.mfa.passkeys > 0}
+              ack={ack}
+              onAck={setAck}
               ssoHref={provider ? `/auth/oidc/${encodeURIComponent(provider)}/start?reauth=1&return_to=${encodeURIComponent(`/a/${code}`)}` : undefined}
               sso={sso}
               host={host}
@@ -142,7 +158,7 @@ export default function Confirm() {
               <i />
               <span>{me.user.name}@laptop — zsh</span>
             </div>
-            <TermMock a={a} host={host} phase={shown} expired={expired} user={me.user.name} code={code} t={t} />
+            <TermMock a={a} host={host} sshHost={system.data?.ssh_host || host} publicUrl={(system.data?.public_url || `https://${host}`).replace(/\/$/, "")} phase={shown} expired={expired} user={me.user.name} code={code} t={t} />
           </div>
         </div>
       </div>
@@ -179,6 +195,10 @@ function ApprovalBody(p: {
   steps: Step[];
   onApprove: () => void;
   onDeny: () => void;
+  needAck: boolean;
+  passkey: boolean;
+  ack: boolean;
+  onAck: (v: boolean) => void;
   ssoHref?: string;
   sso: boolean;
   host: string;
@@ -221,11 +241,17 @@ function ApprovalBody(p: {
           ],
         ]}
       />
-      {!a.same_ip && phase !== "approved" && phase !== "denied" && !expired && (
-        <div style={{ marginBottom: 14 }}>
-          <Notice tone="warn" icon="globe" title={t("confirm.otherIpTitle")}>
-            {t("confirm.otherIpBody", { ip: a.source_ip })}
-          </Notice>
+      {p.needAck && phase !== "approved" && phase !== "denied" && !expired && (
+        <div className={s.ack}>
+          <div className={s.ackHead}>
+            <Icon name="globe" />
+            <b>{t("confirm.otherIpTitle")}</b>
+          </div>
+          <p>{t("confirm.otherIpBody")}</p>
+          <code className={s.ackIp}>{a.source_ip}</code>
+          <Checkbox checked={p.ack} onChange={p.onAck}>
+            {t("confirm.ackIp", { ip: a.source_ip })}
+          </Checkbox>
         </div>
       )}
       {phase === "approved" ? (
@@ -259,8 +285,8 @@ function ApprovalBody(p: {
                 {t("confirm.ssoAgain")}
               </a>
             ) : (
-              <Button variant="primary" size="lg" icon="passkey" onClick={p.onApprove} busy={busy} data-autofocus>
-                {phase === "passkey" ? t("confirm.touchKey") : t("confirm.approve")}
+              <Button variant="primary" size="lg" icon={p.passkey ? "passkey" : "check"} onClick={p.onApprove} busy={busy} disabled={p.needAck && !p.ack} data-autofocus>
+                {phase === "passkey" ? t("confirm.touchKey") : p.passkey ? t("confirm.approve") : t("confirm.approvePlain")}
               </Button>
             )}
             <Button variant="danger" size="lg" onClick={p.onDeny} disabled={busy}>
@@ -274,9 +300,11 @@ function ApprovalBody(p: {
   );
 }
 
-function TermMock({ a, host, phase, expired, user, code, t }: { a?: LoginApprovalView; host: string; phase: Phase; expired: boolean; user: string; code: string; t: TFunc }) {
-  const url = `https://${host}/a/${code}`;
-  const cmd = a ? (a.via === "jump" ? `ssh -J ${host} ${a.login}@${a.target}` : `ssh -l ${a.login}@${a.target} ${host}`) : "ssh …";
+function TermMock({ a, host, sshHost, publicUrl, phase, expired, user, code, t }: { a?: LoginApprovalView; host: string; sshHost: string; publicUrl: string; phase: Phase; expired: boolean; user: string; code: string; t: TFunc }) {
+  const url = `${publicUrl}/a/${code}`;
+  // ssh_host may carry a port ("ferret.example.com:2222")
+  const [h, port] = sshHost.includes(":") && !sshHost.includes("]") ? sshHost.split(":") : [sshHost, ""];
+  const cmd = a ? (a.via === "jump" ? `ssh -J ${sshHost} ${a.login}@${a.target}` : `ssh${port ? ` -p ${port}` : ""} -l ${a.login}@${a.target} ${h}`) : "ssh …";
   return (
     <pre className={s.term}>
       <span className={s.p}>{user}@laptop </span>
