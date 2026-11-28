@@ -415,7 +415,7 @@ paths:
               required: [name, scopes]
               properties:
                 name: { type: string, maxLength: 64, example: ci }
-                scopes: { type: array, items: { $ref: "#/components/schemas/Scope" } }
+                scopes: { type: array, description: "any Scope except cli (only issued by ferret login)", items: { $ref: "#/components/schemas/Scope" } }
                 expires_in: { type: string, description: "Go duration or Nd, 1m…365d, default 90d", example: 720h }
       responses:
         "201":

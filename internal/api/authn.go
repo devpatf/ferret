@@ -20,7 +20,10 @@ import (
 const TokenPrefix = "fer_"
 
 // Scopes of API tokens (spec §11, contracts §5).
-var Scopes = []string{"read", "targets:write", "policies:write", "users:write", "audit:read", "audit:export", "requests:decide", "cli"}
+var Scopes = []string{"read", "targets:write", "policies:write", "users:write", "audit:read", "audit:export", "requests:decide", ScopeCLI}
+
+// ScopeCLI is the scope of `ferret login` tokens (never issued via /me/tokens).
+const ScopeCLI = "cli"
 
 // principal is the authenticated caller of a request.
 type principal struct {

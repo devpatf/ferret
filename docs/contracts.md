@@ -317,7 +317,7 @@ re-auth within 10 minutes (`reauth_required` otherwise).
 | POST | `/api/v1/me/mfa/totp/begin` **R** → `{secret, otpauth_url, enroll_id}`; `/totp/finish` **R** `{enroll_id, code}` | **R** does not apply to MFA-enrollment sessions |
 | POST | `/api/v1/me/mfa/webauthn/begin` **R** → options+`flow_id`; `/webauthn/finish` **R** `{flow_id, name, credential}` | **R** does not apply to MFA-enrollment sessions |
 | DELETE | `/api/v1/me/mfa/{id}` **R** | |
-| GET/POST/DELETE | `/api/v1/me/tokens[/{id}]` **R**(POST) | POST `{name, scopes[], expires_in}` → `{token:{…}, secret:"fer_…"}` (secret once). Scopes: `read, targets:write, policies:write, users:write, audit:read, audit:export, requests:decide, cli`; a token never exceeds its user's roles and never satisfies **R** |
+| GET/POST/DELETE | `/api/v1/me/tokens[/{id}]` **R**(POST) | POST `{name, scopes[], expires_in}` → `{token:{…}, secret:"fer_…"}` (secret once). Scopes: `read, targets:write, policies:write, users:write, audit:read, audit:export, requests:decide` (`cli` is rejected with `400`: it is only issued by `ferret login`, 8 h); a token never exceeds its user's roles and never satisfies **R** |
 | GET | `/api/v1/me/ssh-config` | → `text/plain` ssh_config snippet + known_hosts line |
 
 `<assertion JSON>` everywhere is `{flow_id, credential}` where `credential` is the
@@ -426,7 +426,7 @@ dual-control proposals. `GET /readyz` → `{ready, db, audit_delivery}`.
 | GET | `/cli/login?port=&state=&code_challenge=&code_challenge_method=S256` | browser; redirects to `/login?return_to=…` if not logged in, else serves the SPA consent page |
 | POST | `/api/v1/cli/authorize` | session; `{port, state, code_challenge, code_challenge_method}` → `{redirect_url}` (`http://127.0.0.1:<port>/callback?code=&state=`, the SPA navigates there) |
 | POST | `/api/v1/cli/exchange` | `{code, code_verifier, public_key}` → `{certificate, valid_before, token, token_expires_at, ssh_host, jump_suffix, known_hosts_line, user}` (token: scope `cli`, 8h) |
-| POST | `/api/v1/certs/user` | bearer (`cli`) `{public_key}` → `{certificate, valid_before}` |
+| POST | `/api/v1/certs/user` | bearer (`cli`) `{public_key}` → `{certificate, valid_before}`; for SSO users the last SSO login must be ≤ 12 h old (`403 reauth_required` → run `ferret login`). `ferret login` tokens of a user are revoked by an IdP back-channel logout or a failed revalidation |
 
 ### Streams & ops
 | GET (SSE) | `/api/v1/events` | `event: session.started\|session.ended\|request.created\|request.decided\|integrity\|audit` `data: <json>`; filtered by role |

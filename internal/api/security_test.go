@@ -5,11 +5,15 @@ package api
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/devpatf/ferret/internal/auth"
 	"github.com/devpatf/ferret/internal/auth/authtest"
@@ -654,5 +658,60 @@ func TestSecOIDCPreProvisionedLinking(t *testing.T) {
 	}
 	if has, _ := h.st.HasIdentity(context.Background(), mustUser(h, "erin").ID, "corp"); !has {
 		t.Fatal("verified email not linked")
+	}
+}
+
+// L4: /me/tokens cannot mint cli tokens; token-based certificate renewal checks SSO freshness for
+// SSO users; IdP logout revokes ferret-login tokens.
+func TestSecCLITokens(t *testing.T) {
+	idp := authtest.NewIdP()
+	defer idp.Server.Close()
+	h := oidcHarness(t, idp)
+	h.user("bob")
+	bc := h.login("bob")
+	if r := bc.do("POST", "/api/v1/me/tokens", map[string]any{"name": "laptop", "scopes": []string{"cli"}, "expires_in": "8760h"}); r.Code != 400 {
+		t.Fatalf("long-lived cli token minted: %d %s", r.Code, r.Body)
+	}
+
+	idp.SetClaims(map[string]any{"sub": "sub-alice", "preferred_username": "alice", "groups": []any{"db-team"}, "sid": "sid-a"})
+	c := h.client()
+	if _, err := ssoLogin(t, h, idp, c, ""); err != nil {
+		t.Fatal(err)
+	}
+	c.adopt(c.do("GET", "/api/v1/me", nil))
+	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+	r := c.do("POST", "/api/v1/cli/authorize", map[string]any{"port": 45000, "state": "abcdefghijklmnop", "code_challenge": PKCEChallenge(verifier), "code_challenge_method": "S256"})
+	var m map[string]string
+	r.json(&m)
+	u, _ := url.Parse(m["redirect_url"])
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	sp, _ := ssh.NewPublicKey(pub)
+	pk := string(ssh.MarshalAuthorizedKey(sp))
+	var ex certResponse
+	if r = h.client().do("POST", "/api/v1/cli/exchange", map[string]any{"code": u.Query().Get("code"), "code_verifier": verifier, "public_key": pk}); r.Code != 200 {
+		t.Fatalf("exchange: %d %s", r.Code, r.Body)
+	}
+	r.json(&ex)
+	tc := &client{h: h, bearer: ex.Token, ip: "203.0.113.9:1"}
+	if r = tc.do("POST", "/api/v1/certs/user", map[string]any{"public_key": pk}); r.Code != 200 {
+		t.Fatalf("renew: %d %s", r.Code, r.Body)
+	}
+	alice := mustUser(h, "alice")
+	old := h.clock.Now().Add(-13 * time.Hour)
+	alice.LastSSOAt = &old
+	_ = h.st.UpdateUser(context.Background(), alice)
+	if r = tc.do("POST", "/api/v1/certs/user", map[string]any{"public_key": pk}); r.Code != 403 || r.errCode() != CodeReauth {
+		t.Fatalf("renewal with stale SSO: %d %s", r.Code, r.Body)
+	}
+	now := h.clock.Now()
+	alice.LastSSOAt = &now
+	_ = h.st.UpdateUser(context.Background(), alice)
+	form := url.Values{"logout_token": {idp.LogoutToken("", "sid-a")}}
+	req := httptest.NewRequest("POST", origin+"/auth/oidc/corp/backchannel-logout", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	h.srv.ServeHTTP(rec, req)
+	if r = tc.do("POST", "/api/v1/certs/user", map[string]any{"public_key": pk}); r.Code != 401 {
+		t.Fatalf("ferret login token survived the IdP logout: %d %s", r.Code, r.Body)
 	}
 }

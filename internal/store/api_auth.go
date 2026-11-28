@@ -186,6 +186,17 @@ func (s *Store) DeleteUserAPITokens(ctx context.Context, userID string) error {
 	return err
 }
 
+// DeleteUserCLITokens revokes the `ferret login` tokens (scope cli) of a user and returns how many
+// were removed.
+func (s *Store) DeleteUserCLITokens(ctx context.Context, userID string) (int, error) {
+	res, err := s.DB.ExecContext(ctx, `DELETE FROM api_tokens WHERE user_id=? AND scopes LIKE '%"cli"%'`, userID)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
 func (s *Store) TouchAPIToken(ctx context.Context, id string, at time.Time) {
 	_, _ = s.DB.ExecContext(ctx, `UPDATE api_tokens SET last_used_at=? WHERE id=?`, FormatTime(at), id)
 }

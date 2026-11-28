@@ -252,6 +252,11 @@ func (s *Server) createToken(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, badRequest("unknown scope %q", sc))
 			return
 		}
+		if sc == ScopeCLI {
+			// cli tokens can renew user certificates; they are only issued by `ferret login` (8 h)
+			s.fail(w, r, badRequest("scope cli is only issued by `ferret login`"))
+			return
+		}
 	}
 	d := req.ExpiresIn.D()
 	if d == 0 {

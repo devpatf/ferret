@@ -585,8 +585,18 @@ func (o *OIDC) Backchannel(ctx context.Context, providerID, logoutToken string) 
 		Data: map[string]any{"reason": "backchannel_logout", "provider": providerID, "by_sid": c.SID != ""}}); err != nil {
 		return err
 	}
-	_, err = o.s.st.DeleteWebSessionsByOIDC(ctx, providerID, c.SID, userID)
-	return err
+	users, err := o.s.st.DeleteWebSessionsByOIDC(ctx, providerID, c.SID, userID)
+	if err != nil {
+		return err
+	}
+	// `ferret login` tokens must not outlive the IdP session they were obtained with
+	if userID != "" {
+		users = append(users, userID)
+	}
+	for _, u := range users {
+		_, _ = o.s.st.DeleteUserCLITokens(ctx, u)
+	}
+	return nil
 }
 
 // RevalidateOnce refreshes tokens of OIDC sessions not revalidated for RefreshInterval. Sessions
@@ -656,6 +666,7 @@ func (o *OIDC) drop(ctx context.Context, ws *store.WebSession, reason string) {
 		return
 	}
 	_ = o.s.st.DeleteWebSession(ctx, ws.IDHash)
+	_, _ = o.s.st.DeleteUserCLITokens(ctx, ws.UserID)
 }
 
 // Run revalidates OIDC sessions every minute and prunes expired sessions until ctx is done.
