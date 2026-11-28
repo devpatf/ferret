@@ -251,9 +251,18 @@ Behaviour the other streams can rely on:
   as `session.terminated` with `data.by="system"`.
 - `cert.issued` for target certificates carries `data.kind="target"`, `serial` (decimal string),
   `principals`, `valid_before`, `extensions`, `source_address`.
-- `sftp.op` data: `op` (open|read|write|remove|rename|mkdir|rmdir|setstat|symlink|hardlink|upload|download),
-  `path`, `target`, `bytes_read`, `bytes_written`, `sha256` (sequential whole-file transfers), `outcome`;
-  legacy scp events have `protocol="scp"`.
+- `sftp.op` data: `op` (open|read|write|remove|rename|mkdir|rmdir|setstat|symlink|hardlink|copy|upload|download),
+  `path`, `target`, `bytes_read`, `bytes_written`, `sha256` (sequential whole-file transfers), `copied`
+  (write target of a server-side `copy-data`, no hash), `outcome`; legacy scp events have `protocol="scp"`.
+  Ferret forwards only SFTP v3 requests and the extended requests it parses (`posix-rename@openssh.com`,
+  `hardlink@openssh.com`, `lsetstat@openssh.com`, `copy-data`, `fsync@openssh.com`, `statvfs@openssh.com`,
+  `fstatvfs@openssh.com`, `limits@openssh.com`, `expand-path@openssh.com`, `home-directory`,
+  `users-groups-by-id@openssh.com`) and filters the server's VERSION advertisement accordingly. Any other
+  extended request or unknown packet type is answered by Ferret with `SSH_FX_OP_UNSUPPORTED` and audited
+  as `op="extended"` (`name`) / `op="unsupported"` (`type`) with outcome `denied` (the first 32 per channel,
+  then one summary with `suppressed`). A request id reused while still pending, more than 8192
+  outstanding requests or 4096 open files is a protocol violation: `op="protocol_violation"` (`reason`),
+  then the session is terminated (`session.terminated`, `by="system"`).
 - Store additions (ssh): `(*store.Store).FindTicketByHash(ctx, secretHash)` in `internal/store/ssh_tickets.go`.
 
 ### 4.5 auth → ssh: browser confirmation (implemented by **api** in `internal/auth`)
