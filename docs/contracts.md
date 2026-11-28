@@ -217,17 +217,44 @@ type Options struct {
     Approvals  Approvals               // browser confirmation, see 4.5
     Box        *secrets.Box
     Logger     *slog.Logger
+    // optional
+    Limits     Limits                  // brute-force protection; zero fields = defaults
+    Now        func() time.Time
+    DialTarget func(ctx context.Context, network, addr string) (net.Conn, error) // default net.Dialer
 }
-func New(o Options) (*Server, error)
+func New(o Options) (*Server, error)   // loads/creates <data_dir>/host_ed25519_key, issues the host cert
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error
 func (s *Server) OpenTerminal(ctx context.Context, id *core.Identity, target, login string, cols, rows int) (core.Terminal, error)
-func (s *Server) TestTarget(ctx context.Context, t *core.Target) (*TargetTest, error)
+func (s *Server) TestTarget(ctx context.Context, t *core.Target) (*TargetTest, error)         // host key only, never authenticates
+func (s *Server) TestTargetLogin(ctx context.Context, t *core.Target, login string) (*TargetTest, error) // + auth as login, only if the host key is already trusted
+func (s *Server) HostPublicKey() ssh.PublicKey
+type Limits struct {
+    IPFailures, UserFailures int; Window, Lockout time.Duration  // defaults 30, 10, 10m, 5m (doubling up to 1h)
+    ApprovalsPerIP, MaxUnauthPerIP, MaxUnauth int                // defaults 10, 16, 512
+    HandshakeTimeout time.Duration                               // default 30s (extended during browser approvals)
+}
 type TargetTest struct {
     Reachable bool `json:"reachable"`; Error string `json:"error,omitempty"`
     HostKeyType string `json:"host_key_type"`; Fingerprint string `json:"fingerprint"`; Randomart string `json:"randomart"`
     Pinned bool `json:"pinned"`; Mismatch bool `json:"mismatch"`; AuthOK *bool `json:"auth_ok,omitempty"`; Banner string `json:"banner,omitempty"`
 }
 ```
+
+Behaviour the other streams can rely on:
+- SSH user name grammar `[<login>@]<target>`; a name without `@` that is not a target (e.g. the local
+  user name sent by `ProxyJump`) selects the target picker / pure jump mode.
+- User certificates (`ca.IssueUserCert`): principals = `[user id]`, KeyId = `<user id>:<serial>`, the
+  identity's acr/amr are carried in the extensions `acr@ferret` / `amr@ferret`.
+- `Session.Terminate` (registry) shows the reason in the user's terminal; the caller audits
+  `session.terminated`, the ssh layer then writes `session.ended` with `data.terminated=true`.
+  Internal terminations (idle, max duration, recording/audit failure) are audited by the ssh layer
+  as `session.terminated` with `data.by="system"`.
+- `cert.issued` for target certificates carries `data.kind="target"`, `serial` (decimal string),
+  `principals`, `valid_before`, `extensions`, `source_address`.
+- `sftp.op` data: `op` (open|read|write|remove|rename|mkdir|rmdir|setstat|symlink|hardlink|upload|download),
+  `path`, `target`, `bytes_read`, `bytes_written`, `sha256` (sequential whole-file transfers), `outcome`;
+  legacy scp events have `protocol="scp"`.
+- Store additions (ssh): `(*store.Store).FindTicketByHash(ctx, secretHash)` in `internal/store/ssh_tickets.go`.
 
 ### 4.5 auth → ssh: browser confirmation (implemented by **api** in `internal/auth`)
 

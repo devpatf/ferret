@@ -94,9 +94,12 @@ func (f *Fanout) Subscribe() (<-chan []byte, func()) {
 	return ch, func() {
 		once.Do(func() {
 			f.mu.Lock()
+			_, open := f.subs[ch]
 			delete(f.subs, ch)
 			f.mu.Unlock()
-			close(ch)
+			if open { // Close may already have closed it
+				close(ch)
+			}
 		})
 	}
 }
