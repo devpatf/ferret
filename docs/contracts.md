@@ -267,7 +267,13 @@ type Approvals interface {
 }
 ```
 For `Purpose == confirm`, only `req.UserID` may approve, and the approval requires a fresh passkey assertion
-or an SSO login not older than 2 minutes. URL format: `<public_url>/a/<CODE>`.
+or an SSO login not older than 2 minutes. For `Purpose == login` the approval requires a passkey
+assertion, or a session authenticated at most 5 minutes ago either locally with a second factor
+(password+TOTP login or re-auth, passkey) or by SSO. An SSO authentication only counts as fresh if the
+IdP asserted `auth_time` (SPA: `/auth/oidc/{p}/start?reauth=1&return_to=/a/<CODE>`). If the browser's
+address differs from the SSH source address, the user has to confirm the SSH source address
+explicitly (`acknowledge_source_ip`, §5); `security.require_same_ip` rejects such approvals outright.
+URL format: `<public_url>/a/<CODE>`.
 
 ### 4.6 jit (implemented by **api**), consumed by ssh for messages only
 
@@ -338,7 +344,7 @@ to `/login?error=…`) so that no SSO user can be provisioned before the first l
 | GET/POST | `/api/v1/my/requests` | POST `{target, login, duration:"2h", reason}` → AccessRequest |
 | POST | `/api/v1/my/requests/{id}/cancel` | |
 | GET | `/api/v1/approvals/{code}` | → `{id, purpose, code, status, source_ip, client_version, target, login, key_fp, via, expires_at, user?:{name}, same_ip}` (logged-in user only; for confirm only the bound user, others get 404; `status`: pending\|approved\|denied\|expired\|canceled; code is case-insensitive, dash optional) |
-| POST | `/api/v1/approvals/{code}/approve` | `{webauthn?: <assertion JSON>}` → 204 / `reauth_required` (confirm: needs the assertion — from `/api/v1/auth/webauthn/begin` — or an SSO login ≤ 2 min old) |
+| POST | `/api/v1/approvals/{code}/approve` | `{webauthn?: <assertion JSON>, acknowledge_source_ip?: "203.0.113.9"}` → 204 / `403 reauth_required` (confirm: needs the assertion — from `/api/v1/auth/webauthn/begin` — or an SSO login ≤ 2 min old; login: the assertion, or a password+second-factor/passkey authentication or an SSO login with IdP `auth_time` ≤ 5 min old, see §4.5) / `400 bad_request` when `same_ip` is false and `acknowledge_source_ip` is missing or differs from the approval's `source_ip` (login only; the SPA shows the SSH source address and lets the user type or confirm it) |
 | POST | `/api/v1/approvals/{code}/deny` | → 204 (alerts admins: "this wasn't me") |
 
 ### Requests & tickets

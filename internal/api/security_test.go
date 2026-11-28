@@ -526,3 +526,69 @@ func TestSecAddFactorNeedsReauth(t *testing.T) {
 		t.Fatalf("after re-auth: %d %s", r.Code, r.Body)
 	}
 }
+
+// M2: one-click consent phishing of a browser login. The attacker starts `ssh root@db01@ferret`
+// from their own address and sends the link to a victim.
+func TestSecLoginApprovalNeedsFreshAuthAndIPAck(t *testing.T) {
+	h := newHarness(t)
+	h.user("bob")
+	bc := h.login("bob") // password only
+	ap := h.srv.o.Approvals
+	ctx := context.Background()
+	begin := func() *core.LoginApproval {
+		la, err := ap.Begin(ctx, core.LoginApprovalRequest{Purpose: core.ApprovalLogin, SourceIP: "198.51.100.66", ClientVersion: "SSH-2.0-OpenSSH_10.2", TargetName: "db01", Login: "root"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return la
+	}
+	la := begin()
+	ack := map[string]any{"acknowledge_source_ip": "198.51.100.66"}
+	if r := bc.do("POST", "/api/v1/approvals/"+la.Code+"/approve", ack); r.Code != 403 || r.errCode() != CodeReauth {
+		t.Fatalf("approved with a password-only session: %d %s", r.Code, r.Body)
+	}
+	h.enrollTOTP(bc, "bob") // fresh password+TOTP
+	if r := bc.do("POST", "/api/v1/approvals/"+la.Code+"/approve", nil); r.Code != 400 {
+		t.Fatalf("approved from another address without acknowledging the SSH source: %d %s", r.Code, r.Body)
+	}
+	if r := bc.do("POST", "/api/v1/approvals/"+la.Code+"/approve", map[string]any{"acknowledge_source_ip": "203.0.113.9"}); r.Code != 400 {
+		t.Fatalf("wrong acknowledgement accepted: %d %s", r.Code, r.Body)
+	}
+	h.clock.Advance(6 * time.Minute)
+	if r := bc.do("POST", "/api/v1/approvals/"+la.Code+"/approve", ack); r.Code != 403 || r.errCode() != CodeReauth {
+		t.Fatalf("approved with a 6 minutes old authentication: %d %s", r.Code, r.Body)
+	}
+	ap.Cancel(la.ID)
+	la = begin()
+	h.clock.Advance(31 * time.Second)
+	bc.do("POST", "/api/v1/auth/reauth", map[string]any{"password": h.passwd, "totp": h.code("bob")})
+	if r := bc.do("POST", "/api/v1/approvals/"+la.Code+"/approve", ack); r.Code != 204 {
+		t.Fatalf("fresh approval with acknowledgement: %d %s", r.Code, r.Body)
+	}
+}
+
+// M2/L6: an SSO session only counts as fresh if the IdP asserted auth_time.
+func TestSecLoginApprovalSSOFreshness(t *testing.T) {
+	idp := authtest.NewIdP()
+	defer idp.Server.Close()
+	h := oidcHarness(t, idp)
+	idp.SetClaims(map[string]any{"sub": "sub-bob", "preferred_username": "bob", "groups": []any{"db-team"}})
+	ap := h.srv.o.Approvals
+	for _, omit := range []bool{true, false} {
+		idp.OmitAuthTime = omit
+		c := h.client()
+		if _, err := ssoLogin(t, h, idp, c, ""); err != nil {
+			t.Fatal(err)
+		}
+		c.adopt(c.do("GET", "/api/v1/me", nil))
+		la, _ := ap.Begin(context.Background(), core.LoginApprovalRequest{Purpose: core.ApprovalLogin, SourceIP: "203.0.113.9", TargetName: "db01", Login: "bob"})
+		r := c.do("POST", "/api/v1/approvals/"+la.Code+"/approve", nil)
+		if omit && (r.Code != 403 || r.errCode() != CodeReauth) {
+			t.Fatalf("SSO session without auth_time counted as fresh: %d %s", r.Code, r.Body)
+		}
+		if !omit && r.Code != 204 {
+			t.Fatalf("fresh SSO login: %d %s", r.Code, r.Body)
+		}
+		ap.Cancel(la.ID)
+	}
+}

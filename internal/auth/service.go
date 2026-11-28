@@ -32,7 +32,12 @@ import (
 const CookieName = "ferret_session"
 
 // Session flags.
-const FlagEnroll = "enroll" // MFA enrollment only
+const (
+	FlagEnroll = "enroll" // MFA enrollment only
+	// FlagIdPAuthTime marks SSO sessions whose auth_time was asserted by the identity provider (only
+	// those count as a fresh SSO authentication).
+	FlagIdPAuthTime = "idp_auth_time"
+)
 
 // Timing parameters (variables for tests).
 var (
@@ -634,6 +639,7 @@ func (s *Service) Reauth(ctx context.Context, sess *Session, password, totpCode 
 		return err
 	}
 	s.succeeded(u.Name, ip)
+	sess.Identity.AMR = amr // the factors of the latest authentication
 	return s.touchAuth(ctx, sess, s.now())
 }
 

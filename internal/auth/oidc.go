@@ -398,11 +398,13 @@ func (o *OIDC) Callback(ctx context.Context, providerID, state, code, idpError, 
 		return fail("disabled", u, nil)
 	}
 	authTime := o.s.now().UTC()
+	var flags []string
 	if at, ok := claims["auth_time"].(float64); ok && at > 0 {
 		authTime = time.Unix(int64(at), 0).UTC()
 		if authTime.After(o.s.now()) {
 			authTime = o.s.now().UTC()
 		}
+		flags = []string{FlagIdPAuthTime}
 	}
 	if st.reauth {
 		if u.ID != st.reauthUser {
@@ -448,7 +450,7 @@ func (o *OIDC) Callback(ctx context.Context, providerID, state, code, idpError, 
 	}
 	sess, cookie, err := o.s.CreateSession(ctx, NewSessionParams{
 		User: u, Method: core.AuthOIDC, ACR: acr, AMR: amr, Provider: providerID, OIDCSID: claimString(claims, "sid"),
-		Refresh: tok.RefreshToken, IP: ip, UserAgent: ua, AuthTime: authTime,
+		Refresh: tok.RefreshToken, IP: ip, UserAgent: ua, AuthTime: authTime, Flags: flags,
 	})
 	if err != nil {
 		return nil, err

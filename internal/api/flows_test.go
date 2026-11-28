@@ -173,6 +173,11 @@ func TestApprovals(t *testing.T) {
 	if r.Code != 200 || view.SourceIP != "203.0.113.9" || !view.SameIP || view.Target != "db01" {
 		t.Fatalf("view: %d %+v", r.Code, view)
 	}
+	// a password-only session is not enough to approve a login (M2)
+	if r = bc.do("POST", "/api/v1/approvals/"+la.Code+"/approve", nil); r.Code != 403 || r.errCode() != CodeReauth {
+		t.Fatalf("approve with a password-only session: %d %s", r.Code, r.Body)
+	}
+	h.enrollTOTP(bc, "bob")
 	done := make(chan *core.Identity, 1)
 	go func() { id, _ := ap.Wait(ctx, la.ID); done <- id }()
 	if r = bc.do("POST", "/api/v1/approvals/"+la.Code+"/approve", nil); r.Code != 204 {

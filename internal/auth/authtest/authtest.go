@@ -46,6 +46,8 @@ type IdP struct {
 	RejectRefresh bool
 	// AuthTime overrides the auth_time claim (zero = now).
 	AuthTime time.Time
+	// OmitAuthTime leaves the auth_time claim out of issued ID tokens.
+	OmitAuthTime bool
 	// NonceOverride replaces the nonce in issued ID tokens (to test nonce validation).
 	NonceOverride string
 	LastAuthorize url.Values
@@ -199,6 +201,9 @@ func (f *IdP) issue(w http.ResponseWriter, claims map[string]any, nonce string) 
 		at = now
 	}
 	c := map[string]any{"iss": f.Issuer(), "aud": f.ClientID, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix(), "auth_time": at.Unix()}
+	if f.OmitAuthTime {
+		delete(c, "auth_time")
+	}
 	for k, v := range claims {
 		c[k] = v
 	}

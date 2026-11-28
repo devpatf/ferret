@@ -394,3 +394,18 @@ func (h *harness) login(name string) *client {
 	}
 	return c
 }
+
+// enrollTOTP adds a TOTP factor for a logged-in user and re-authenticates with password+TOTP.
+func (h *harness) enrollTOTP(c *client, name string) {
+	h.t.Helper()
+	var e auth.TOTPEnrollment
+	c.do("POST", "/api/v1/me/mfa/totp/begin", nil).json(&e)
+	h.totps[name] = e.Secret
+	if r := c.do("POST", "/api/v1/me/mfa/totp/finish", map[string]string{"enroll_id": e.EnrollID, "code": h.code(name)}); r.Code != 200 {
+		h.t.Fatalf("enroll %s: %d %s", name, r.Code, r.Body)
+	}
+	h.clock.Advance(31 * time.Second)
+	if r := c.do("POST", "/api/v1/auth/reauth", map[string]any{"password": h.passwd, "totp": h.code(name)}); r.Code != 200 {
+		h.t.Fatalf("reauth %s: %d %s", name, r.Code, r.Body)
+	}
+}
