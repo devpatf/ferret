@@ -372,6 +372,7 @@ The setup token is printed in the server log as `<public_url>/setup?token=…` (
 | POST | `/api/v1/policies/simulate` | `{user, target, login, action, forward_dest?, source_ip?, at?}` → core.Decision (with trace) |
 | GET/PATCH | `/api/v1/settings` | GET → `{key: value, …}` for every key of §6 (secrets as `"secret_set": true`); PATCH `{key: value, …}` (+ optional `"_reason"`) → 200 settings, or `202 {proposal, proposals:[…]}` when gated keys need dual control (other keys are applied) |
 | GET | `/api/v1/dual-control?status=` ; POST `/api/v1/dual-control/{id}/approve\|reject` `{comment}` | admin/auditor, not the proposer. Proposal: `{id, key, change:{before, after}, reason, proposer_id, proposer_name, status, created_at, expires_at, decided_by?, decided_by_name?, decided_at?, comment?}` |
+| GET | `/api/v1/ca/target.pub`, `/api/v1/ca/host.pub` | public, `text/plain` authorized_keys line (for provisioning targets) |
 | GET | `/api/v1/ca` | → `{user_ca, host_ca, target_ca, known_hosts_line}` ; POST `/api/v1/ca/rotate` **R** `{which}` |
 | GET/PUT | `/api/v1/audit/sinks` **R**(PUT) | SinkConfig[] (gated) |
 

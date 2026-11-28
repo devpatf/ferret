@@ -194,6 +194,7 @@ func (s *Server) routes() http.Handler {
 	r.Route("/api/v1", func(r chi.Router) {
 		// public
 		r.Get("/system", s.system)
+		r.Get("/ca/{which}.pub", s.publicCAKey)
 		r.Post("/auth/login", s.login)
 		r.Post("/auth/mfa", s.mfa)
 		r.Post("/auth/passkey/begin", s.passkeyBegin)

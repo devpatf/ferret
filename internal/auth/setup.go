@@ -80,12 +80,14 @@ func (s *Service) SetupBegin(ctx context.Context, token, username string, ip net
 		return nil, err
 	}
 	sp.totpSecret = secret
-	w := &waUser{id: []byte(sp.userID), name: username, display: username}
-	opts, err := s.beginRegistration(w, flowSetup, sp.userID)
-	if err != nil {
-		return nil, err
+	var opts *FlowOptions
+	if s.PasskeysAvailable() { // without a domain in public_url only TOTP can be enrolled
+		w := &waUser{id: []byte(sp.userID), name: username, display: username}
+		if opts, err = s.beginRegistration(w, flowSetup, sp.userID); err != nil {
+			return nil, err
+		}
+		sp.flowID = opts.FlowID
 	}
-	sp.flowID = opts.FlowID
 	id := ids.HexToken(16)
 	s.mu.Lock()
 	for k, v := range s.setup.pending {
