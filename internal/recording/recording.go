@@ -43,10 +43,13 @@ const (
 
 // Options configures a Store.
 type Options struct {
-	Dir    string        // <data_dir>/recordings
-	Audit  audit.Emitter // receives recording.checkpoint / recording.sealed (required)
-	Logger *slog.Logger
-	Now    func() time.Time
+	Dir   string        // <data_dir>/recordings
+	Audit audit.Emitter // receives recording.checkpoint / recording.sealed (required)
+	// Anchors looks up those events again for Verify. If nil and Audit implements AnchorSource
+	// (*audit.Log does), Audit is used. Without it Verify reports every recording as unverified.
+	Anchors AnchorSource
+	Logger  *slog.Logger
+	Now     func() time.Time
 }
 
 // Info summarizes a recording.
@@ -62,12 +65,17 @@ type Info struct {
 	Sealed    bool       `json:"sealed"`
 }
 
-// VerifyResult is the outcome of recomputing a recording's chunk chains.
+// VerifyResult is the outcome of recomputing a recording's chunk chains and comparing them with
+// the audit events that anchor them. OK means Status == StatusSealed.
 type VerifyResult struct {
-	OK        bool   `json:"ok"`
-	Chunks    int    `json:"chunks"`
-	Head      string `json:"head"`
+	OK     bool   `json:"ok"`
+	Status string `json:"status"` // sealed | partial | unverified | failed (VerifyDir: unanchored)
+	Chunks int    `json:"chunks"`
+	Head   string `json:"head"`
+	// SealedSeq is the audit seq of the matching recording.sealed event (never taken from the
+	// manifest); AnchorSeq that of the event the recording was compared with.
 	SealedSeq int64  `json:"sealed_seq"`
+	AnchorSeq int64  `json:"anchor_seq,omitempty"`
 	Error     string `json:"error,omitempty"`
 }
 
@@ -81,11 +89,12 @@ type SearchHit struct {
 
 // Store manages recordings below Options.Dir. It implements core.Recorder.
 type Store struct {
-	dir   string
-	audit audit.Emitter
-	log   *slog.Logger
-	now   func() time.Time
-	idx   *sql.DB
+	dir     string
+	audit   audit.Emitter
+	anchors AnchorSource
+	log     *slog.Logger
+	now     func() time.Time
+	idx     *sql.DB
 
 	// tunables (tests shrink them)
 	chunkSize       int64
@@ -113,6 +122,9 @@ func New(o Options) (*Store, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
+	if o.Anchors == nil {
+		o.Anchors, _ = o.Audit.(AnchorSource)
+	}
 	if err := os.MkdirAll(o.Dir, 0o700); err != nil {
 		return nil, fmt.Errorf("recording: %w", err)
 	}
@@ -121,7 +133,7 @@ func New(o Options) (*Store, error) {
 		return nil, err
 	}
 	return &Store{
-		dir: o.Dir, audit: o.Audit, log: o.Logger, idx: idx,
+		dir: o.Dir, audit: o.Audit, anchors: o.Anchors, log: o.Logger, idx: idx,
 		now:             func() time.Time { return o.Now().UTC() },
 		chunkSize:       defaultChunkSize,
 		chunkAge:        defaultChunkAge,
@@ -277,20 +289,52 @@ func (s *Store) Events(ctx context.Context, id string) (io.ReadCloser, error) {
 	return newChunkReader(dir, m.Events.Chunks)
 }
 
-// Verify recomputes both chunk chains of a recording and compares them with its manifest.
-// For active recordings only the completed chunks are checked. Anchoring the heads in the
-// audit chain (recording.sealed data.head/events_head at SealedSeq) is the audit verifier's job.
+// Verify recomputes both chunk chains of a recording and compares the result with the
+// recording.sealed event in the audit chain (head, events head, chunk counts and sizes). The
+// manifest is not authenticated and is never trusted for the result: a recording without a
+// matching recording.sealed event is not OK (StatusPartial if the completed chunks match the latest
+// recording.checkpoint, e.g. while it is running, StatusUnverified without any anchor).
 func (s *Store) Verify(ctx context.Context, id string) (*VerifyResult, error) {
+	var res *VerifyResult
+	var m *Manifest
 	if w := s.activeWriter(id); w != nil {
-		m := w.snapshot()
-		return verify(w.dir, m), nil
+		m = w.snapshot()
+		res = verify(w.dir, m)
+	} else {
+		dir, err := s.locate(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if res, m, err = VerifyDir(dir); err != nil {
+			return nil, err
+		}
 	}
-	dir, err := s.locate(ctx, id)
+	res.OK = res.Status == StatusUnanchored
+	if s.anchors == nil {
+		if res.OK {
+			res.OK, res.Status, res.Error = false, StatusUnverified, "no audit log to look up the recording's anchors"
+		} else {
+			res.Status = StatusFailed
+		}
+		return res, nil
+	}
+	evs, err := s.anchors.RecordingAnchors(ctx, id)
 	if err != nil {
-		return nil, err
+		if res.OK {
+			res.OK, res.Status, res.Error = false, StatusUnverified, err.Error()
+		} else {
+			res.Status = StatusFailed
+		}
+		return res, nil
 	}
-	res, _, err := VerifyDir(dir)
-	return res, err
+	anchors := make([]Anchor, 0, len(evs))
+	for _, e := range evs {
+		if a, ok := AnchorFromEvent(e); ok {
+			anchors = append(anchors, a)
+		}
+	}
+	checkAnchors(res, m, anchors)
+	return res, nil
 }
 
 // Prune deletes recordings that are not running and ended (or, if never sealed, started)

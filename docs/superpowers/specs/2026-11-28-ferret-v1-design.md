@@ -269,7 +269,10 @@ recording:
 - **Integrität:** Jeder Chunk wird gehasht, die Chunks bilden eine eigene Kette
   (`h_i = SHA-256(h_{i-1} ‖ chunk_i)`). Alle 5 Minuten und am Ende schreibt Ferret ein Audit-Ereignis
   `recording.checkpoint` beziehungsweise `recording.sealed` mit dem aktuellen Kettenkopf. Dadurch ist jede Aufzeichnung
-  Teil der Audit-Kette. Stürzt Ferret ab, sind höchstens die letzten 5 Minuten ungeschützt.
+  Teil der Audit-Kette. Stürzt Ferret ab, sind höchstens die letzten 5 Minuten ungeschützt. Das Manifest einer
+  Aufzeichnung ist nicht signiert (wer Schreibzugriff hat, kann es neu berechnen): Die Prüfung und das Badge vergleichen
+  Kettenköpfe, Chunk-Anzahl und Größe deshalb immer mit dem `recording.sealed`-Ereignis aus der Audit-Kette. Ohne
+  passendes Ereignis gilt eine Aufzeichnung als „nicht verifiziert“ (laufend: nur bis zum letzten Checkpoint).
 - **Speicher:** lokales Dateisystem. Optional werden fertige Aufzeichnungen nach S3 gespiegelt, auf Wunsch mit Object
   Lock.
 - **Wiedergabe:** Player im Web-UI mit Zeitleiste der Ereignisse, Springen zu Ereignissen, Geschwindigkeit, Volltextsuche

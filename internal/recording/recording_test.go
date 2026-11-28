@@ -38,6 +38,30 @@ func (c *clock) Advance(d time.Duration) {
 	c.mu.Unlock()
 }
 
+// anchorLog wraps audit.Memory and, like *audit.Log, serves RecordingAnchors.
+type anchorLog struct {
+	mu  sync.Mutex
+	mem *audit.Memory
+}
+
+func (a *anchorLog) Emit(ctx context.Context, e audit.Event) (audit.Event, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.mem.Emit(ctx, e)
+}
+
+func (a *anchorLog) RecordingAnchors(_ context.Context, id string) ([]audit.Event, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []audit.Event
+	for _, e := range a.mem.Events {
+		if (e.Type == audit.TRecCheckpoint || e.Type == audit.TRecSealed) && e.Subject != nil && e.Subject.ID == id {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
 type fixture struct {
 	s     *Store
 	clk   *clock
@@ -50,7 +74,7 @@ func newFixture(t *testing.T) *fixture {
 	clk := &clock{t: time.Date(2026, 11, 28, 9, 14, 3, 0, time.UTC)}
 	mem := &audit.Memory{}
 	dir := t.TempDir()
-	s, err := New(Options{Dir: dir, Audit: mem, Now: clk.Now})
+	s, err := New(Options{Dir: dir, Audit: &anchorLog{mem: mem}, Now: clk.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,12 +255,25 @@ func TestChunkRotation(t *testing.T) {
 		if out["o"] != "ab" {
 			t.Fatalf("live open %q", out)
 		}
+		// Running and not yet checkpointed: consistent but not anchored, hence not OK.
 		vr, err := f.s.Verify(context.Background(), w.ID())
 		must(t, err)
-		if !vr.OK {
+		if vr.OK || vr.Status != StatusUnverified || vr.Chunks != 2 {
 			t.Fatalf("live verify %+v", vr)
 		}
+		f.clk.Advance(5 * time.Minute)
+		must(t, w.tick()) // recording.checkpoint
+		vr, err = f.s.Verify(context.Background(), w.ID())
+		must(t, err)
+		if vr.OK || vr.Status != StatusPartial || vr.AnchorSeq == 0 {
+			t.Fatalf("live verify after checkpoint %+v", vr)
+		}
 		must(t, w.Close())
+		vr, err = f.s.Verify(context.Background(), w.ID())
+		must(t, err)
+		if !vr.OK || vr.Status != StatusSealed || vr.SealedSeq == 0 {
+			t.Fatalf("verify after seal %+v", vr)
+		}
 	})
 }
 

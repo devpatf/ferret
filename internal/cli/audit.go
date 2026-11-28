@@ -320,7 +320,9 @@ func isSQLite(path string) (bool, error) {
 	return bytes.Equal(hdr[:n], []byte("SQLite format 3\x00")), nil
 }
 
-// verifyBundleRecordings checks the recordings in a bundle against their recording.sealed events.
+// verifyBundleRecordings checks the recordings in a bundle against their recording.sealed events
+// in the verified chain: chunk chains (with --include-recordings) and heads, chunk counts and sizes.
+// The recording manifests are not authenticated and never decide the result.
 func verifyBundleRecordings(dir string, m *audit.BundleManifest, rep *audit.Report) (ok, failed []string) {
 	root := filepath.Join(dir, "recordings")
 	entries, err := os.ReadDir(root)
@@ -333,38 +335,32 @@ func verifyBundleRecordings(dir string, m *audit.BundleManifest, rep *audit.Repo
 		}
 		id := e.Name()
 		rdir := filepath.Join(root, id)
+		var anchors []recording.Anchor
+		if seal, sealed := rep.Recordings[id]; sealed {
+			anchors = append(anchors, recording.AnchorFromSeal(id, seal))
+		}
+		var res *recording.VerifyResult
 		var man *recording.Manifest
 		if m.IncludeRecordings {
-			res, mm, err := recording.VerifyDir(rdir)
-			if err != nil {
-				failed = append(failed, fmt.Sprintf("%s: %v", id, err))
-				continue
-			}
-			if !res.OK {
-				failed = append(failed, fmt.Sprintf("%s: %s", id, res.Error))
-				continue
-			}
-			man = mm
-		} else {
-			mm, err := recording.ReadManifest(rdir)
-			if err != nil {
-				failed = append(failed, fmt.Sprintf("%s: %v", id, err))
-				continue
-			}
-			man = mm
+			res, man, err = recording.VerifyAnchored(rdir, anchors)
+		} else if man, err = recording.ReadManifest(rdir); err == nil {
+			res = recording.VerifyManifest(man, anchors)
 		}
-		seal, sealed := rep.Recordings[id]
 		switch {
-		case !sealed:
+		case err != nil:
+			failed = append(failed, fmt.Sprintf("%s: %v", id, err))
+		case man.ID != id:
+			failed = append(failed, fmt.Sprintf("%s: the manifest belongs to recording %s", id, man.ID))
+		case len(anchors) == 0:
 			failed = append(failed, fmt.Sprintf("%s: no recording.sealed event in the verified range", id))
-		case man.ID != id || man.Cast.Head != seal.Head || (seal.EventsHead != "" && man.Events.Head != seal.EventsHead):
-			failed = append(failed, fmt.Sprintf("%s: heads differ from the recording.sealed event at seq %d", id, seal.Seq))
+		case !res.OK:
+			failed = append(failed, fmt.Sprintf("%s: %s", id, res.Error))
 		default:
 			what := "manifest"
 			if m.IncludeRecordings {
 				what = "chunks"
 			}
-			ok = append(ok, fmt.Sprintf("%s (%s, sealed at seq %d)", id, what, seal.Seq))
+			ok = append(ok, fmt.Sprintf("%s (%s, sealed at seq %d)", id, what, res.SealedSeq))
 		}
 	}
 	sort.Strings(ok)

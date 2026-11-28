@@ -168,7 +168,16 @@ Event semantics: the writer always assigns `ts` (its own clock, monotonic within
 
 ```go
 package recording
-type Options struct { Dir string; Audit audit.Emitter; Logger *slog.Logger; Now func() time.Time }
+type Options struct {
+    Dir     string
+    Audit   audit.Emitter
+    Anchors AnchorSource // optional; defaults to Audit if it implements AnchorSource (*audit.Log does)
+    Logger  *slog.Logger
+    Now     func() time.Time
+}
+type AnchorSource interface { // implemented by *audit.Log
+    RecordingAnchors(ctx context.Context, recordingID string) ([]audit.Event, error) // recording.checkpoint/.sealed, oldest first
+}
 func New(o Options) (*Store, error)
 func (s *Store) Start(ctx context.Context, meta core.SessionMeta) (core.Recording, error) // core.Recorder
 func (s *Store) Open(ctx context.Context, id string) (io.ReadCloser, error)       // asciicast v2 (decompressed, concatenated chunks)
@@ -178,13 +187,27 @@ func (s *Store) Verify(ctx context.Context, id string) (*VerifyResult, error)
 func (s *Store) Search(ctx context.Context, q string, limit int) ([]SearchHit, error)
 func (s *Store) Prune(ctx context.Context, olderThan time.Time) (int, error)
 func (s *Store) Close() error                                                    // closes index.db
-func VerifyDir(dir string) (*VerifyResult, *Manifest, error)                       // offline, no Store
+func VerifyDir(dir string) (*VerifyResult, *Manifest, error)                       // offline, chunk chains only (Status "unanchored")
+func VerifyAnchored(dir string, anchors []Anchor) (*VerifyResult, *Manifest, error) // offline, chunks + audit anchors
+func VerifyManifest(m *Manifest, anchors []Anchor) *VerifyResult                   // manifest only + audit anchors
+func AnchorFromEvent(e audit.Event) (Anchor, bool)
+func AnchorFromSeal(id string, s audit.RecSeal) Anchor
 type Info struct { ID, SessionID string; Started time.Time; Ended *time.Time; Bytes int64; Chunks int; Duration float64; Head string; Sealed bool }
-type VerifyResult struct { OK bool; Chunks int; Head string; SealedSeq int64; Error string }
+type VerifyResult struct {
+    OK     bool   // only for Status "sealed"
+    Status string // sealed | partial (only up to the last recording.checkpoint, e.g. running) | unverified (no anchor) | failed
+    Chunks int; Head string
+    SealedSeq int64 // seq of the matching recording.sealed event in the audit chain (never from the manifest)
+    AnchorSeq int64 // seq of the event the recording was compared with
+    Error string
+}
 type SearchHit struct { RecordingID, SessionID string; Offset float64; Snippet string }
 ```
 Recording events (`recording.checkpoint` every 5 min, `recording.sealed` on Close) are emitted by the
-recording package through `audit.Emitter`. A failed write makes `Output`/`Event` return an error → the ssh
+recording package through `audit.Emitter`. `Store.Verify` looks them up again through `AnchorSource` and
+compares head, events head, chunk counts and sizes; the manifest is not authenticated and never decides
+the result. `*audit.Log` additionally provides `RecordingAnchors` (returns `audit.ErrChainBroken` while the
+last audit verification failed). A failed write makes `Output`/`Event` return an error → the ssh
 layer terminates the session.
 
 ### 4.3 ca (implemented by **ssh**, consumed by api)

@@ -389,6 +389,13 @@ keys `recording`, `dir` (relative, e.g. `2026/11/rec_…`), `mode`, `head` (cast
 2. Per track, walk the chunks with contiguous indices 1..n; check file name, decompressed size, `sha256`
    and `head`; then `head` and `bytes` of the track.
 3. Every `*.zst` file must be listed in the manifest.
-4. Compare `cast.head` and `events.head` with the `recording.sealed` event at `sealed_seq` in the
-   verified audit chain (for unsealed recordings: the latest `recording.checkpoint`, covering the chunks
-   given by `chunks`/`event_chunks`).
+4. Find the `recording.sealed` event of the recording (`subject.id` = recording id, `session` = the
+   manifest's `session_id`) in the **verified audit chain** – not via the manifest's `sealed_seq`, which
+   is not authenticated – and compare `head`, `events_head`, `chunks`, `event_chunks`, `bytes` and
+   `event_bytes` with the recomputed tracks. More than one `recording.sealed` event, or a manifest
+   `sealed_seq` that differs from the event's seq, is an error. Only a match is a verified recording.
+5. Without a `recording.sealed` event the recording is **not verified**: if the latest
+   `recording.checkpoint` matches the first `chunks`/`event_chunks` chunks (their `head` values), those are
+   anchored and the rest is unprotected (`partial`, e.g. a running or crashed session); without any
+   matching event it is `unverified`. Anyone with write access to the recordings can recompute a
+   consistent manifest, so steps 1–3 alone prove nothing.

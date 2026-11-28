@@ -103,10 +103,14 @@ type KeyInfo struct {
 
 // RecSeal is the head of a recording as announced by its recording.sealed event.
 type RecSeal struct {
-	Seq        int64  `json:"seq"`
-	Head       string `json:"head"`
-	EventsHead string `json:"events_head,omitempty"`
-	Session    string `json:"session,omitempty"`
+	Seq         int64  `json:"seq"`
+	Head        string `json:"head"`
+	EventsHead  string `json:"events_head,omitempty"`
+	Session     string `json:"session,omitempty"`
+	Chunks      int    `json:"chunks"`
+	EventChunks int    `json:"event_chunks"`
+	Bytes       int64  `json:"bytes"`
+	EventBytes  int64  `json:"event_bytes"`
 }
 
 func (r *Report) add(sev, code string, seq int64, format string, args ...any) {
@@ -623,7 +627,9 @@ func verifyChain(ctx context.Context, src chainSource, opts VerifyOptions) (*Rep
 			if rep.Recordings != nil && ev.Subject != nil {
 				head, _ := ev.Data["head"].(string)
 				eh, _ := ev.Data["events_head"].(string)
-				rep.Recordings[ev.Subject.ID] = RecSeal{Seq: ev.Seq, Head: head, EventsHead: eh, Session: ev.Session}
+				rep.Recordings[ev.Subject.ID] = RecSeal{Seq: ev.Seq, Head: head, EventsHead: eh, Session: ev.Session,
+					Chunks: int(numField(ev.Data["chunks"])), EventChunks: int(numField(ev.Data["event_chunks"])),
+					Bytes: int64(numField(ev.Data["bytes"])), EventBytes: int64(numField(ev.Data["event_bytes"]))}
 			}
 		}
 		prevHash = storedHash
