@@ -1,0 +1,70 @@
+/* Design tokens (docs/design/webui-design.md §2). Light and dark are designed separately, not inverted. */
+:root {
+  --bg: oklch(0.982 0.004 270);
+  --surface: oklch(1 0 0);
+  --surface-2: oklch(0.962 0.007 270);
+  --surface-3: oklch(0.935 0.009 270);
+  --line: oklch(0.905 0.008 270);
+  --line-strong: oklch(0.83 0.012 270);
+  --fg: oklch(0.23 0.02 270);
+  --fg-muted: oklch(0.48 0.018 270);
+  --fg-subtle: oklch(0.56 0.014 270);
+  --accent: oklch(0.51 0.17 268);
+  --accent-hover: oklch(0.46 0.17 268);
+  --accent-fg: oklch(0.99 0.005 270);
+  --seal: oklch(0.56 0.10 75);
+  --ok: oklch(0.53 0.13 155);
+  --warn: oklch(0.62 0.16 50);
+  --err: oklch(0.55 0.20 25);
+  --term-bg: oklch(0.205 0.016 270);
+  --term-fg: oklch(0.91 0.01 270);
+  --term-dim: oklch(0.64 0.02 270);
+  --term-accent: oklch(0.76 0.12 272);
+  --term-ok: oklch(0.78 0.14 155);
+  --term-warn: oklch(0.82 0.13 75);
+  --term-err: oklch(0.72 0.16 25);
+  --h0: oklch(0.60 0.14 25);  --h1: oklch(0.66 0.13 70);  --h2: oklch(0.62 0.13 130); --h3: oklch(0.60 0.11 175);
+  --h4: oklch(0.60 0.12 220); --h5: oklch(0.56 0.15 268); --h6: oklch(0.56 0.15 310); --h7: oklch(0.60 0.15 350);
+  --shadow: 0 1px 2px oklch(0.2 0.02 270 / 0.06), 0 12px 32px -8px oklch(0.2 0.03 270 / 0.18);
+  --scrim: oklch(0.2 0.02 270 / 0.35);
+  --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --ease: cubic-bezier(.2,.8,.2,1);
+  --r-card: 10px;
+  --r-ctl: 6px;
+  --r-chip: 4px;
+  --topbar-h: 58px;
+  --gutter: 24px;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: oklch(0.165 0.014 270); --surface: oklch(0.205 0.016 270); --surface-2: oklch(0.245 0.018 270); --surface-3: oklch(0.28 0.02 270);
+    --line: oklch(0.30 0.018 270); --line-strong: oklch(0.38 0.02 270);
+    --fg: oklch(0.94 0.008 270); --fg-muted: oklch(0.72 0.014 270); --fg-subtle: oklch(0.62 0.014 270);
+    --accent: oklch(0.74 0.13 272); --accent-hover: oklch(0.79 0.12 272); --accent-fg: oklch(0.17 0.03 270);
+    --seal: oklch(0.80 0.10 82); --ok: oklch(0.76 0.14 155); --warn: oklch(0.78 0.15 58); --err: oklch(0.71 0.17 25);
+    --term-bg: oklch(0.125 0.012 270); --term-fg: oklch(0.90 0.01 270); --term-dim: oklch(0.60 0.02 270);
+    --term-accent: oklch(0.76 0.12 272); --term-ok: oklch(0.78 0.14 155); --term-warn: oklch(0.82 0.13 75); --term-err: oklch(0.72 0.16 25);
+    --h0: oklch(0.70 0.14 25);  --h1: oklch(0.76 0.12 70);  --h2: oklch(0.72 0.13 130); --h3: oklch(0.72 0.10 175);
+    --h4: oklch(0.70 0.11 220); --h5: oklch(0.68 0.14 268); --h6: oklch(0.68 0.14 310); --h7: oklch(0.70 0.14 350);
+    --shadow: 0 1px 2px oklch(0 0 0 / 0.3), 0 16px 40px -8px oklch(0 0 0 / 0.55);
+    --scrim: oklch(0.08 0.01 270 / 0.6);
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: oklch(0.165 0.014 270); --surface: oklch(0.205 0.016 270); --surface-2: oklch(0.245 0.018 270); --surface-3: oklch(0.28 0.02 270);
+  --line: oklch(0.30 0.018 270); --line-strong: oklch(0.38 0.02 270);
+  --fg: oklch(0.94 0.008 270); --fg-muted: oklch(0.72 0.014 270); --fg-subtle: oklch(0.62 0.014 270);
+  --accent: oklch(0.74 0.13 272); --accent-hover: oklch(0.79 0.12 272); --accent-fg: oklch(0.17 0.03 270);
+  --seal: oklch(0.80 0.10 82); --ok: oklch(0.76 0.14 155); --warn: oklch(0.78 0.15 58); --err: oklch(0.71 0.17 25);
+  --term-bg: oklch(0.125 0.012 270); --term-fg: oklch(0.90 0.01 270); --term-dim: oklch(0.60 0.02 270);
+  --term-accent: oklch(0.76 0.12 272); --term-ok: oklch(0.78 0.14 155); --term-warn: oklch(0.82 0.13 75); --term-err: oklch(0.72 0.16 25);
+  --h0: oklch(0.70 0.14 25);  --h1: oklch(0.76 0.12 70);  --h2: oklch(0.72 0.13 130); --h3: oklch(0.72 0.10 175);
+  --h4: oklch(0.70 0.11 220); --h5: oklch(0.68 0.14 268); --h6: oklch(0.68 0.14 310); --h7: oklch(0.70 0.14 350);
+  --shadow: 0 1px 2px oklch(0 0 0 / 0.3), 0 16px 40px -8px oklch(0 0 0 / 0.55);
+  --scrim: oklch(0.08 0.01 270 / 0.6);
+  color-scheme: dark;
+}
+@media (max-width: 640px) { :root { --gutter: 16px; } }
