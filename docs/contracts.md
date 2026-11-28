@@ -308,8 +308,8 @@ re-auth within 10 minutes (`reauth_required` otherwise).
 | GET | `/api/v1/me` | → `Me = {user:User, groups:[], roles:[], method, auth_time, csrf_token, mfa:{totp:bool, passkeys:int}, approver: bool, mfa_enrollment_required: bool}` |
 | GET/POST/DELETE | `/api/v1/me/keys[/{id}]` | POST `{public_key, comment, expires_at?, sso_freshness_days?}` → SSHKey |
 | GET | `/api/v1/me/mfa` | → `[{id, kind, name, created_at, last_used_at}]` |
-| POST | `/api/v1/me/mfa/totp/begin` → `{secret, otpauth_url, enroll_id}`; `/totp/finish` `{enroll_id, code}` | |
-| POST | `/api/v1/me/mfa/webauthn/begin` → options+`flow_id`; `/webauthn/finish` `{flow_id, name, credential}` | |
+| POST | `/api/v1/me/mfa/totp/begin` **R** → `{secret, otpauth_url, enroll_id}`; `/totp/finish` **R** `{enroll_id, code}` | **R** does not apply to MFA-enrollment sessions |
+| POST | `/api/v1/me/mfa/webauthn/begin` **R** → options+`flow_id`; `/webauthn/finish` **R** `{flow_id, name, credential}` | **R** does not apply to MFA-enrollment sessions |
 | DELETE | `/api/v1/me/mfa/{id}` **R** | |
 | GET/POST/DELETE | `/api/v1/me/tokens[/{id}]` **R**(POST) | POST `{name, scopes[], expires_in}` → `{token:{…}, secret:"fer_…"}` (secret once). Scopes: `read, targets:write, policies:write, users:write, audit:read, audit:export, requests:decide, cli`; a token never exceeds its user's roles and never satisfies **R** |
 | GET | `/api/v1/me/ssh-config` | → `text/plain` ssh_config snippet + known_hosts line |
@@ -375,8 +375,8 @@ to `/login?error=…`) so that no SSO user can be provisioned before the first l
 | GET | `/api/v1/identity-providers`, `/api/v1/identity-providers/{id}/preview?user=` | read-only (from config) |
 | CRUD | `/api/v1/policies[/{id}]` | core.Policy; validated by `policy.Validate` |
 | POST | `/api/v1/policies/simulate` | `{user, target, login, action, forward_dest?, source_ip?, at?}` → core.Decision (with trace) |
-| GET/PATCH | `/api/v1/settings` | GET → `{key: value, …}` for every key of §6 (secrets as `"secret_set": true`); PATCH `{key: value, …}` (+ optional `"_reason"`) → 200 settings, or `202 {proposal, proposals:[…]}` when gated keys need dual control (other keys are applied) |
-| GET | `/api/v1/dual-control?status=` ; POST `/api/v1/dual-control/{id}/approve\|reject` `{comment}` | admin/auditor, not the proposer (approve: see "different person" below, `403 forbidden` otherwise). Proposal: `{id, key, change:{before, after, subject?, staff_changes?}, reason, proposer_id, proposer_name, status, created_at, expires_at, decided_by?, decided_by_name?, decided_at?, comment?}` |
+| GET/PATCH | `/api/v1/settings` | GET → `{key: value, …}` for every key of §6 (secrets as `"secret_set": true`); PATCH `{key: value, …}` (+ optional `"_reason"`) → 200 settings, or `202 {proposal, proposals:[…]}` when gated keys need dual control (other keys are applied). Re-auth is per key (§6), not per endpoint: if any changed key needs it the whole request answers `403 reauth_required` and nothing is applied |
+| GET | `/api/v1/dual-control?status=` ; POST `/api/v1/dual-control/{id}/approve` **R** \| `/reject` `{comment}` | admin/auditor, not the proposer (approve: see "different person" below, `403 forbidden` otherwise). Proposal: `{id, key, change:{before, after, subject?, staff_changes?}, reason, proposer_id, proposer_name, status, created_at, expires_at, decided_by?, decided_by_name?, decided_at?, comment?}` |
 | GET | `/api/v1/ca/target.pub`, `/api/v1/ca/host.pub` | public, `text/plain` authorized_keys line (for provisioning targets) |
 | GET | `/api/v1/ca` | → `{user_ca, host_ca, target_ca, known_hosts_line}` ; POST `/api/v1/ca/rotate` **R** `{which}` |
 | GET/PUT | `/api/v1/audit/sinks` **R**(PUT) | SinkConfig[] (gated) |
@@ -430,18 +430,23 @@ The SPA is served for every other `GET` path (history routing). Web routes: `/lo
 
 | Key | Type | Default | Gated (dual control) |
 |---|---|---|---|
-| `security.sso_only` | bool | false | no |
+| `security.sso_only` | bool | false | yes (turning it **off**) |
 | `security.dual_control` | bool | false | yes (turning it **off**) |
 | `security.admins_view_recordings` | bool | false | yes (turning it on) |
-| `security.require_same_ip` | bool | false | no |
-| `security.browser_login` | bool | true | no |
+| `security.require_same_ip` | bool | false | yes (turning it **off**) |
+| `security.browser_login` | bool | true | yes (turning it **on**) |
 | `retention.recordings_days` | int | 90 | yes (shortening) |
 | `retention.audit_days` | int | 365 | yes (shortening) |
-| `audit.sinks` | SinkConfig[] | [] | yes (removing/disabling/marking not required) |
-| `audit.tsa_url` | string | "" | no |
-| `notify.webhooks` | `[{id,url,secret_enc,events[]}]` | [] | no |
-| `notify.ntfy` | `{url, topic, token_enc}` | null | no |
+| `audit.sinks` | SinkConfig[] | [] | yes (removing/disabling/marking not required; changing `kind` or `options` – destination, credentials – of an enabled or required sink) |
+| `audit.tsa_url` | string | "" | yes (removing or changing a configured URL) |
+| `notify.webhooks` | `[{id,url,secret_enc,events[]}]` | [] | yes (removing a webhook or changing its URL) |
+| `notify.ntfy` | `{url, topic, token_enc}` | null | yes (removing it or changing URL/topic) |
 | `ssh.banner` | string | config | no |
+
+Changing any key except `ssh.banner` needs a re-auth (**R**), through every endpoint that changes it
+(`PATCH /settings`, `PUT /audit/sinks`). A gated (weakening) change is a dual-control proposal when
+`security.dual_control` is on; when it is off it is applied, but always emits a high-severity
+`config.changed` (`weakening: true`) and notifies all auditors.
 
 ## 7. Embedding the SPA
 

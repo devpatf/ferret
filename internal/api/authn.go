@@ -142,7 +142,7 @@ func (s *Server) guard(a access) func(http.Handler) http.Handler {
 					return
 				}
 			}
-			if a.reauth {
+			if a.reauth && !(a.enroll && p.sess != nil && p.sess.Enrollment()) {
 				if p.sess == nil {
 					writeErr(w, http.StatusForbidden, CodeReauth, "this action requires an interactive re-authentication")
 					return

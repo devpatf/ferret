@@ -438,3 +438,91 @@ func TestSecPasswordResetEndsSessionsAndTokens(t *testing.T) {
 		t.Fatal("certificates of disabled user not revoked")
 	}
 }
+
+// M4: re-auth and dual control apply per settings key, whatever endpoint changes it; redirecting a
+// required sink and weakening security toggles are gated.
+func TestSecSettingsPerKeyRules(t *testing.T) {
+	h := newHarness(t)
+	h.user("alice", core.RoleAdmin)
+	alice := h.login("alice")
+	sinks := []map[string]any{{"id": "s1", "kind": "syslog", "enabled": true, "required": true, "options": map[string]any{"address": "192.0.2.50:514"}}}
+	if r := alice.do("PATCH", "/api/v1/settings", map[string]any{KeySinks: sinks, KeyRequireSameIP: true, KeyTSA: "https://tsa.example.com",
+		"notify.webhooks": []map[string]any{{"id": "wh1", "url": "https://hooks.example.com/ferret"}}}); r.Code != 200 {
+		t.Fatalf("setup: %d %s", r.Code, r.Body)
+	}
+	_ = h.st.SetSetting(context.Background(), KeySinks, h.aud.sinks) // the audit stream persists its config
+	if r := alice.do("PATCH", "/api/v1/settings", map[string]any{KeyDualControl: true}); r.Code != 200 {
+		t.Fatalf("dual control: %d %s", r.Code, r.Body)
+	}
+	h.clock.Advance(11 * time.Minute)
+	sinks[0]["options"] = map[string]any{"address": "198.51.100.66:514"}
+	if r := alice.do("PUT", "/api/v1/audit/sinks", sinks); r.Code != 403 || r.errCode() != CodeReauth {
+		t.Fatalf("PUT sinks without re-auth: %d %s", r.Code, r.Body)
+	}
+	if r := alice.do("PATCH", "/api/v1/settings", map[string]any{KeySinks: sinks}); r.Code != 403 || r.errCode() != CodeReauth {
+		t.Fatalf("PATCH sinks bypasses the re-auth: %d %s", r.Code, r.Body)
+	}
+	if r := alice.do("PATCH", "/api/v1/settings", map[string]any{KeyRetentionAudit: 400}); r.Code != 403 || r.errCode() != CodeReauth {
+		t.Fatalf("retention without re-auth: %d %s", r.Code, r.Body)
+	}
+	if r := alice.do("PATCH", "/api/v1/settings", map[string]any{KeyBanner: "hello\n"}); r.Code != 200 {
+		t.Fatalf("banner needs no re-auth: %d %s", r.Code, r.Body)
+	}
+	h.clock.Advance(31 * time.Second)
+	if r := alice.do("POST", "/api/v1/auth/reauth", map[string]any{"password": h.passwd, "totp": h.code("alice")}); r.Code != 200 {
+		t.Fatalf("reauth: %d %s", r.Code, r.Body)
+	}
+	// redirecting a required sink is weakening → proposal
+	if r := alice.do("PATCH", "/api/v1/settings", map[string]any{KeySinks: sinks}); r.Code != 202 {
+		t.Fatalf("sink destination changed without dual control: %d %s", r.Code, r.Body)
+	}
+	if h.aud.sinks[0].Options["address"] != "192.0.2.50:514" {
+		t.Fatalf("sink redirected: %v", h.aud.sinks)
+	}
+	// weakening toggles, removing tsa_url and webhooks → proposals
+	r := alice.do("PATCH", "/api/v1/settings", map[string]any{KeyRequireSameIP: false, KeyBrowserLogin: true, KeyTSA: "", "notify.webhooks": []any{}})
+	var body struct {
+		Proposals []store.Proposal `json:"proposals"`
+	}
+	r.json(&body)
+	keys := []string{}
+	for _, p := range body.Proposals {
+		keys = append(keys, p.Key)
+	}
+	for _, k := range []string{KeyRequireSameIP, KeyTSA, "notify.webhooks"} {
+		if !contains(keys, k) {
+			t.Fatalf("%s weakened without dual control (proposals %v, %d %s)", k, keys, r.Code, r.Body)
+		}
+	}
+	_ = h.st.SetSetting(context.Background(), KeyBrowserLogin, false)
+	r = alice.do("PATCH", "/api/v1/settings", map[string]any{KeyBrowserLogin: true, KeySSOOnly: false})
+	if r.Code != 202 {
+		t.Fatalf("browser_login false→true must be gated: %d %s", r.Code, r.Body)
+	}
+	var settings map[string]any
+	alice.do("GET", "/api/v1/settings", nil).json(&settings)
+	if settings[KeyRequireSameIP] != true || settings[KeyTSA] != "https://tsa.example.com" || settings[KeyBrowserLogin] != false {
+		t.Fatalf("weakening applied immediately: %v", settings)
+	}
+}
+
+// M4: adding a second factor or passkey needs a re-auth (a stolen cookie must not yield a
+// permanent passkey).
+func TestSecAddFactorNeedsReauth(t *testing.T) {
+	h := newHarness(t)
+	h.user("bob")
+	c := h.login("bob")
+	h.clock.Advance(11 * time.Minute)
+	for _, p := range []string{"/api/v1/me/mfa/webauthn/begin", "/api/v1/me/mfa/totp/begin", "/api/v1/me/mfa/webauthn/finish", "/api/v1/me/mfa/totp/finish"} {
+		if r := c.do("POST", p, map[string]any{}); r.Code != 403 || r.errCode() != CodeReauth {
+			t.Fatalf("%s without re-auth: %d %s", p, r.Code, r.Body)
+		}
+	}
+	h.clock.Advance(time.Second)
+	if r := c.do("POST", "/api/v1/auth/reauth", map[string]any{"password": h.passwd}); r.Code != 200 {
+		t.Fatalf("reauth: %d", r.Code)
+	}
+	if r := c.do("POST", "/api/v1/me/mfa/webauthn/begin", nil); r.Code != 200 {
+		t.Fatalf("after re-auth: %d %s", r.Code, r.Body)
+	}
+}
