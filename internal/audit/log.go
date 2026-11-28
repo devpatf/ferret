@@ -256,7 +256,7 @@ func (l *Log) init(ctx context.Context) error {
 			Type: TSealRotated, Severity: SevNotice, Actor: systemActor(),
 			Subject: &Subject{Kind: "key", ID: "seal", Name: "seal"},
 			Data: map[string]any{
-				"reason": "setup", "from_epoch": 0, "to_epoch": 0, "steps": 0,
+				"reason": "setup", "from_epoch": 0, "to_epoch": l.seal.epoch, "steps": l.seal.epoch,
 				"fingerprint": l.seal.fingerprint, "start": l.seal.start.Format(time.RFC3339),
 				"epoch_seconds": int64(l.seal.length / time.Second),
 			},

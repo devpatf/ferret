@@ -214,14 +214,23 @@ func TestSealEvolutionAndDowntime(t *testing.T) {
 	if !bytes.Equal(k, k3) {
 		t.Fatal("deriver differs from evolveKey")
 	}
-	emitN(t, l, 1)
-	e.clock.Add(3*DefaultEpochLength + time.Minute)
+	// K_0 never touches the disk: the log starts in epoch 1 with K_1 (L8)
+	if s, err := loadSeal(filepath.Join(e.dir, "seal.key")); err != nil || s.epoch != 1 || bytes.Equal(s.key, k0) {
+		t.Fatalf("seal.key at setup: epoch %d err %v", s.epoch, err)
+	}
+	if strings.Contains(readFile(t, filepath.Join(e.dir, "seal.key")), hexOf(k0)) {
+		t.Fatal("K_0 must never be written to seal.key")
+	}
+	if ev := emitN(t, l, 1)[0]; ev.Epoch != 1 {
+		t.Fatalf("first epoch = %d", ev.Epoch)
+	}
+	e.clock.Add(2*DefaultEpochLength + time.Minute)
 	ev := emitN(t, l, 1)[0]
 	if ev.Epoch != 3 {
 		t.Fatalf("epoch = %d", ev.Epoch)
 	}
 	rot, _, _ := l.Query(ctx, Filter{Types: []string{TSealRotated}, Limit: 1})
-	if len(rot) == 0 || rot[0].Data["to_epoch"].(float64) != 3 || rot[0].Data["steps"].(float64) != 3 {
+	if len(rot) == 0 || rot[0].Data["to_epoch"].(float64) != 3 || rot[0].Data["steps"].(float64) != 2 {
 		t.Fatalf("seal.rotated: %+v", rot)
 	}
 	s, err := loadSeal(filepath.Join(e.dir, "seal.key"))
@@ -324,7 +333,7 @@ func tamperFixture(t *testing.T) (*env, *VerificationKey) {
 	vk, _ := l.SealSetup()
 	emitN(t, l, 10)
 	l.Checkpoint(context.Background())
-	e.clock.Add(31 * time.Minute) // epoch 2
+	e.clock.Add(31 * time.Minute) // two epochs later
 	emitN(t, l, 10)
 	l.Checkpoint(context.Background())
 	emitN(t, l, 3)

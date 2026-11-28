@@ -337,7 +337,9 @@ aber nicht unbemerkt tun, sobald auch nur eine externe Kopie oder der Offline-Se
 Die Idee stammt von `systemd-journald` FSS, umgesetzt mit einer einfachen Schlüsselkette:
 
 - Beim Setup erzeugt Ferret `K_0` (32 Byte, zufällig) und zeigt ihn **einmalig** als **Verification Key** an, als Text und
-  QR-Code. Er gehört offline in einen Passwortmanager oder auf Papier. Ferret behält ihn nicht.
+  QR-Code. Er gehört offline in einen Passwortmanager oder auf Papier. Ferret behält ihn nicht und schreibt ihn nie auf
+  die Platte: Der Epochenplan beginnt eine Epoche vor dem Setup, `seal.key` enthält von Anfang an `K_1`. Ein Backup von
+  `seal.key` verrät `K_0` deshalb nie.
 - Pro Epoche (Standard 15 Minuten) gilt `K_{e+1} = HKDF-SHA-256(K_e, info="ferret/seal/evolve")`. Beim Wechsel
   überschreibt Ferret `K_e` in `seal.key` und synchronisiert mit `fsync`. Danach existiert nur noch der aktuelle Schlüssel.
 - Der Verification Key `fsk1:<K_0>:<start>:<Epochenlänge>` enthält auch den Epochenplan. Die Prüfung nimmt den Plan nur
@@ -415,7 +417,9 @@ Die Idee stammt von `systemd-journald` FSS, umgesetzt mit einer einfachen Schlü
   Aufzeichnungen selbst.
 - **Offline-Prüfung:** `ferret audit verify nov.ferret-audit [--seal-key fsk1:…] [--against s3://bucket/prefix]` prüft
   Kette, Signaturen, Zeitstempel und Siegel. Mit `--against` vergleicht es zusätzlich mit den WORM-Checkpoints und
-  erkennt so Tail-Truncation. Die Prüfung braucht keinen laufenden Server. Das Format wird in
+  erkennt so Tail-Truncation. Ein Bundle ist ein Schnappschuss: Verglichen wird nur sein Bereich; WORM-Daten nach dem
+  Export (bzw. nach `--to`) sind kein Truncation-Befund. Versiegelte Aufzeichnungen des Bereichs müssen im Bundle stehen,
+  außer der Export hat sie als auf dem Bastion fehlend vermerkt. Die Prüfung braucht keinen laufenden Server. Das Format wird in
   `docs/audit-format.md` versioniert dokumentiert, damit Dritte eigene Prüfer schreiben können.
 
 ## 10. Web-UI

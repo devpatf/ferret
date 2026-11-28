@@ -66,13 +66,13 @@ re-serialise from a typed structure.
    such a record.
 2. Each following event has `seq = previous seq + 1` and `prev = previous hash`.
 3. `epoch` never decreases.
-4. `ts` is assigned by the writer and never decreases.
+4. `ts` is assigned by the writer and never decreases (finding `ts_regression`).
 
 ## 3. Event types written by the audit layer
 
 | Type | `data` |
 |---|---|
-| `seal.rotated` | `reason` (`setup`, `epoch`, `catch-up`), `from_epoch`, `to_epoch`, `steps`; at setup also `fingerprint`, `start` (RFC 3339), `epoch_seconds` |
+| `seal.rotated` | `reason` (`setup`, `epoch`, `catch-up`), `from_epoch`, `to_epoch`, `steps`; at setup (`from_epoch` 0, `to_epoch` 1) also `fingerprint`, `start` (RFC 3339), `epoch_seconds` |
 | `key.rotated` | `reason` (`setup`, `rotation`, `registered`, `replaced`), `key_id`, `public`, `prev_key_id`, `statement`, `endorsement` (§5.1) |
 | `audit.checkpoint` | `seq`, `hash`, `ts`, `epoch`, `key_id`, `signature`, `reason` (`interval`, `events`, `segment`, `shutdown`, `manual`, `key-rotation`); `subject = {kind:"checkpoint", id:"<seq>"}` |
 | `audit.verify.result` | `ok`, `full`, `from`, `to`, `checked`, `took_ms`, `error?`, `broken_at?` |
@@ -89,7 +89,10 @@ The first two events of a new log are `seal.rotated` (setup) and `key.rotated` (
 
 - At setup Ferret draws `K_0` (32 random bytes) and shows the **verification key** once:
   `fsk1:<hex K_0>:<start>:<epoch_seconds>`, where `start` is the Unix time (seconds) at which epoch 0
-  begins and `epoch_seconds` the epoch length (default 900). Ferret does not keep `K_0`.
+  begins and `epoch_seconds` the epoch length (default 900). Ferret does not keep `K_0` and never writes
+  it to disk: `start` is set one epoch **before** the setup time, so the log begins in epoch 1 and the
+  first `seal.key` already holds `K_1` (epoch 0 contains no events). A backup of `seal.key` taken at any
+  time therefore never contains `K_0`.
 - `K_{e+1} = HKDF-SHA-256(IKM = K_e, salt = empty, info = "ferret/seal/evolve", L = 32)` (RFC 5869).
 - `epochAt(t) = floor((t − start) / epoch_seconds)` (0 before `start`).
 - The writer evolves the key to `epochAt(now)` before writing (after downtime: as many steps as needed)
@@ -119,7 +122,8 @@ seal = HMAC-SHA-256( K_epoch, "ferret/seal/v1" ‖ raw32(hash) )
 ### 4.4 `seal.key`
 
 `<data_dir>/seal.key`, mode 0600, JSON:
-`{"format":"ferret-seal-key/v1","epoch":E,"key":"<hex K_E>","start":S,"epoch_seconds":L,"fingerprint":"…"}`.
+`{"format":"ferret-seal-key/v1","epoch":E,"key":"<hex K_E>","start":S,"epoch_seconds":L,"fingerprint":"…"}`. `E ≥ 1`: the
+file never holds `K_0`.
 It is replaced atomically (write temp file, fsync, rename, fsync directory). It is intentionally not
 encrypted with the master key: it only has forward value. Note that file systems may keep old blocks;
 use an encrypted volume if that matters.
@@ -270,11 +274,11 @@ An uncompressed POSIX tar with these regular files, in this order:
 
 | Entry | Content |
 |---|---|
-| `manifest.json` | `{format, created, from?, to?, first_seq, last_seq, events, checkpoints, head:{seq,hash,ts}, seal:{fingerprint,start,epoch_seconds}, include_recordings, recordings:[ids]}`; `head` is the chain head at export time |
+| `manifest.json` | `{format, created, from?, to?, first_seq, last_seq, events, checkpoints, head:{seq,hash,ts}, seal:{fingerprint,start,epoch_seconds}, include_recordings, recordings:[ids], recordings_missing?:[ids]}`; `head` is the chain head at export time; `recordings_missing` lists the recordings of the range that did not exist on the bastion at export time (pruned or deleted). A verifier reports every recording with a `recording.sealed` event in the range that is neither in the bundle nor in `recordings_missing` as removed from the bundle (failure), and lists the missing ones |
 | `keys.json` | array of key records |
 | `checkpoints.jsonl` | checkpoint records with `seq ≤ last_seq`, ascending |
 | `events.jsonl` | stored events `first_seq … last_seq`, ascending |
-| `recordings/<id>/manifest.json` | for every recording with a `recording.checkpoint`/`recording.sealed` event in the range |
+| `recordings/<id>/manifest.json` | for every recording with a `recording.checkpoint`/`recording.sealed` event in the range that exists on the bastion |
 | `recordings/<id>/*.zst` | the chunks, only with `--include-recordings` |
 
 The requested time range is widened so the bundle verifies on its own: `first_seq` starts right after a
@@ -311,11 +315,18 @@ Inputs: an `audit.db` or a bundle, optionally the verification key (`fsk1:…`),
    (`external_mismatch`). A row in `retention_unlock` outside the retention transaction is reported as
    `retention_unrecorded` as well.
 5. End: a checkpoint beyond the last event, or an external copy beyond it, means truncation. Without
-   external copies a truncated tail is undetectable; say so.
+   external copies a truncated tail is undetectable; say so. A bundle is a snapshot: external data is
+   compared within the bundle's range only. For a bundle with `to`, data beyond its end is expected (a
+   note); for a bundle without `to`, only external checkpoints signed – or segment events with a `ts` –
+   no later than the bundle's `created` time prove truncation, later data is a note. To detect truncation
+   of the live chain, verify `audit.db`.
+6. External checkpoints (§6.4) are used only if they are signed by a known, **trusted** key; unsigned
+   ones or ones signed by an untrusted key are errors and are not compared. With trust on first use the
+   report says that the keys came from the input.
 
 Finding codes (`ferret audit verify --json`): `seq_gap`, `seq_order`, `seq_mismatch` (row position ≠ `seq`),
 `hash_mismatch`, `prev_mismatch`, `malformed`, `seal_invalid`, `seal_key_mismatch`, `epoch_regression`,
-`epoch_ahead`, `start_unanchored`, `retention_unrecorded`, `checkpoint_signature`, `checkpoint_mismatch`, `checkpoint_missing`,
+`epoch_ahead`, `ts_regression`, `start_unanchored`, `retention_unrecorded`, `checkpoint_signature`, `checkpoint_mismatch`, `checkpoint_missing`,
 `checkpoint_orphan`, `checkpoint_beyond_head`, `key_invalid`, `key_unendorsed`, `key_untrusted`,
 `key_unknown`, `tsa_invalid`, `tsa_anchor`, `truncated`, `external_mismatch`, `external_unprotected`, `uncovered_tail` (warning:
 newest events not yet covered by a checkpoint). Each finding has `severity` (`error`/`warning`), `seq` and a

@@ -165,3 +165,50 @@ func TestParseWhen(t *testing.T) {
 		t.Fatal("accepted garbage")
 	}
 }
+
+// TestBundleMissingRecording (L8): a recording sealed in the range must be in the bundle unless the
+// export recorded it as absent on the bastion.
+func TestBundleMissingRecording(t *testing.T) {
+	ctx := context.Background()
+	dataDir, sealKey, recID := fixture(t)
+	key, err := audit.ParseVerificationKey(sealKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extract := func() string {
+		t.Helper()
+		var buf bytes.Buffer
+		if err := audit.ExportDB(ctx, filepath.Join(dataDir, "audit.db"), audit.ExportOptions{IncludeRecordings: true,
+			RecordingsDir: filepath.Join(dataDir, "recordings")}, &buf); err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		if err := audit.ExtractBundle(&buf, dir); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	check := func(dir string) (ok, failed, missing []string) {
+		t.Helper()
+		rep, m, err := audit.VerifyBundleDir(ctx, dir, audit.VerifyOptions{SealKey: key, CollectRecordings: true})
+		if err != nil || !rep.OK {
+			t.Fatalf("bundle: %v %v", err, rep.Findings)
+		}
+		return verifyBundleRecordings(dir, m, rep)
+	}
+	dir := extract()
+	if ok, failed, missing := check(dir); len(ok) != 1 || len(failed)+len(missing) != 0 {
+		t.Fatalf("complete bundle: %v %v %v", ok, failed, missing)
+	}
+	// removed from the bundle after the export
+	os.RemoveAll(filepath.Join(dir, "recordings", recID))
+	if _, failed, _ := check(dir); len(failed) != 1 || !strings.Contains(failed[0], "missing from the bundle") {
+		t.Fatalf("removed recording: %v", failed)
+	}
+	// absent on the bastion at export time: reported, not a failure
+	dirs, _ := filepath.Glob(filepath.Join(dataDir, "recordings", "*", "*", recID))
+	os.RemoveAll(dirs[0])
+	if _, failed, missing := check(extract()); len(failed) != 0 || len(missing) != 1 {
+		t.Fatalf("pruned recording: %v %v", failed, missing)
+	}
+}

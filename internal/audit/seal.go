@@ -59,22 +59,31 @@ func SealFingerprint(k0 []byte) string {
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
-// newSeal creates a fresh K_0 and writes it as epoch 0 to path. It returns the state and K_0
-// (which the caller shows once and then wipes).
+// newSeal creates a fresh K_0 and returns the state and K_0 (which the caller shows once and then
+// wipes). K_0 itself is never written to disk: the schedule starts one epoch before now, so the
+// log begins in epoch 1 and seal.key holds K_1 from the first write on. A backup of seal.key
+// taken at any time therefore never contains K_0, which would let its holder reseal everything.
 func newSeal(path string, now time.Time, length time.Duration) (*sealState, []byte, error) {
 	k0 := make([]byte, 32)
 	if _, err := rand.Read(k0); err != nil {
 		return nil, nil, err
 	}
+	k1, err := evolveKey(k0)
+	if err != nil {
+		wipe(k0)
+		return nil, nil, err
+	}
 	s := &sealState{
 		path:        path,
-		key:         append([]byte(nil), k0...),
-		start:       now.UTC().Truncate(time.Second),
+		key:         k1,
+		epoch:       1,
+		start:       now.UTC().Truncate(time.Second).Add(-length),
 		length:      length,
 		fingerprint: SealFingerprint(k0),
 	}
-	if err := s.write(s.key, 0); err != nil {
+	if err := s.write(s.key, 1); err != nil {
 		wipe(k0)
+		wipe(k1)
 		return nil, nil, err
 	}
 	return s, k0, nil

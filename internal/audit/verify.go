@@ -26,6 +26,7 @@ const (
 	FindSealKeyMismatch     = "seal_key_mismatch"
 	FindEpochRegression     = "epoch_regression"
 	FindEpochAhead          = "epoch_ahead"
+	FindTSRegression        = "ts_regression"
 	FindStartUnanchored     = "start_unanchored"
 	FindRetentionUnrecorded = "retention_unrecorded"
 	FindCheckpointSig       = "checkpoint_signature"
@@ -172,6 +173,12 @@ type VerifyOptions struct {
 	// RangeStart marks the input as a range export (a bundle with --from/--to) whose start may
 	// lie anywhere: events before the first one need no audit.retention.pruned record.
 	RangeStart bool
+	// RangeEnd marks a range export whose end was limited (--to): external data beyond its last
+	// event is expected and not evidence of truncation.
+	RangeEnd bool
+	// SnapshotAt is when the input was taken (bundle creation time). External data written after
+	// it is not evidence of truncation. Zero: the input is the live chain (audit.db).
+	SnapshotAt time.Time
 	// MinRetentionDays, if set, rejects a retention record that pruned with fewer days.
 	MinRetentionDays int
 	// CollectRecordings fills Report.Recordings from recording.sealed events.
@@ -413,21 +420,33 @@ func verifyChain(ctx context.Context, src chainSource, opts VerifyOptions) (*Rep
 		return cpState{c, ok, t}
 	}
 	var ext []ExternalCheckpoint
+	extTS := map[int64]time.Time{} // signed ts of the external checkpoints
 	for _, x := range opts.External {
-		if x.Payload != "" || x.Signature != "" {
-			k := keys[x.KeyID]
-			sig, _ := base64.StdEncoding.DecodeString(x.Signature)
-			var p checkpointPayload
-			if k == nil {
-				rep.add(FindingError, FindExternalMismatch, x.Seq, "external checkpoint in %s is signed by key %s, which is not in the local key list", x.Source, x.KeyID)
-				continue
-			}
-			if !ed25519.Verify(k.pub, []byte(x.Payload), sig) || json.Unmarshal([]byte(x.Payload), &p) != nil || p.Seq != x.Seq || p.Hash != x.Hash {
-				rep.add(FindingError, FindExternalMismatch, x.Seq, "external checkpoint in %s has an invalid signature", x.Source)
-				continue
-			}
+		k := keys[x.KeyID]
+		sig, _ := base64.StdEncoding.DecodeString(x.Signature)
+		var p checkpointPayload
+		switch {
+		case x.Payload == "" || x.Signature == "":
+			rep.add(FindingError, FindExternalMismatch, x.Seq, "external checkpoint in %s is not signed; it was not compared", x.Source)
+			continue
+		case k == nil:
+			rep.add(FindingError, FindExternalMismatch, x.Seq, "external checkpoint in %s is signed by key %s, which is not in the local key list", x.Source, x.KeyID)
+			continue
+		case !ed25519.Verify(k.pub, []byte(x.Payload), sig) || json.Unmarshal([]byte(x.Payload), &p) != nil || p.Type != checkpointType ||
+			p.Seq != x.Seq || p.Hash != x.Hash || p.KeyID != x.KeyID:
+			rep.add(FindingError, FindExternalMismatch, x.Seq, "external checkpoint in %s has an invalid signature", x.Source)
+			continue
+		case !k.trusted:
+			rep.add(FindingError, FindKeyUntrusted, x.Seq, "external checkpoint in %s is signed by key %s, which is not trusted; it was not compared", x.Source, x.KeyID)
+			continue
+		}
+		if t, err := time.Parse(time.RFC3339Nano, p.TS); err == nil {
+			extTS[x.Seq] = t
 		}
 		ext = append(ext, x)
+	}
+	if len(ext) > 0 && len(opts.TrustedKeys) == 0 {
+		rep.Notes = append(rep.Notes, "external checkpoints were verified with signing keys taken from the input (trust on first use); pin them with --trust-key")
 	}
 	sort.Slice(ext, func(i, j int) bool { return ext[i].Seq < ext[j].Seq })
 	rep.ExternalCheckpoints = len(ext)
@@ -440,6 +459,7 @@ func verifyChain(ctx context.Context, src chainSource, opts VerifyOptions) (*Rep
 	expected := after + 1
 	first := true
 	var lastEpoch int64 = -1
+	var lastTS time.Time
 	var anchor *cpState
 	var lastCovered int64
 	var lastType string
@@ -542,17 +562,23 @@ func verifyChain(ctx context.Context, src chainSource, opts VerifyOptions) (*Rep
 		if !hexEqual(ev.Prev, prevHash) {
 			rep.add(FindingError, FindPrevMismatch, ev.Seq, "prev does not match the hash of the preceding event (inserted, removed or reordered event)")
 		}
+		// Time (§2.2 rule 4).
+		evTS, tsErr := time.Parse(time.RFC3339Nano, ev.TS)
+		switch {
+		case tsErr != nil:
+			rep.add(FindingError, FindMalformed, ev.Seq, "invalid ts %q", ev.TS)
+		case evTS.Before(lastTS):
+			rep.add(FindingError, FindTSRegression, ev.Seq, "ts %s is before the previous event's ts %s", ev.TS, lastTS.UTC().Format(time.RFC3339Nano))
+		default:
+			lastTS = evTS
+		}
 		// Seal.
 		if ev.Epoch < lastEpoch {
 			rep.add(FindingError, FindEpochRegression, ev.Seq, "epoch %d is older than the previous event's epoch %d", ev.Epoch, lastEpoch)
 		}
-		if schedLen > 0 {
-			if ts, err := time.Parse(time.RFC3339Nano, ev.TS); err == nil {
-				if allowed := epochAt(schedStart, schedLen, ts); ev.Epoch > allowed {
-					rep.add(FindingError, FindEpochAhead, ev.Seq, "sealed in epoch %d, but its timestamp %s belongs to epoch %d (sealed with a later key)", ev.Epoch, ev.TS, allowed)
-				}
-			} else {
-				rep.add(FindingError, FindMalformed, ev.Seq, "invalid ts %q", ev.TS)
+		if schedLen > 0 && tsErr == nil {
+			if allowed := epochAt(schedStart, schedLen, evTS); ev.Epoch > allowed {
+				rep.add(FindingError, FindEpochAhead, ev.Seq, "sealed in epoch %d, but its timestamp %s belongs to epoch %d (sealed with a later key)", ev.Epoch, ev.TS, allowed)
 			}
 		}
 		if deriver != nil {
@@ -696,9 +722,22 @@ func verifyChain(ctx context.Context, src chainSource, opts VerifyOptions) (*Rep
 			extMax, extSrc = x.Seq, x.Source
 		}
 	}
-	if extMax > rep.LastSeq {
-		rep.add(FindingError, FindTruncated, extMax, "%s holds seq %d, but the chain ends at seq %d: tail truncated (%d events missing)",
-			extSrc, extMax, rep.LastSeq, extMax-rep.LastSeq)
+	if extMax > rep.LastSeq && rep.Events > 0 {
+		switch {
+		case opts.RangeEnd:
+			rep.Notes = append(rep.Notes, fmt.Sprintf("the external copy continues beyond the end of this range export (up to seq %d); not compared", extMax))
+		case !opts.SnapshotAt.IsZero():
+			// A copy taken at SnapshotAt: only external data that existed by then is evidence.
+			if seq, src, ok := externalBefore(ext, extTS, opts.ExternalEvents, rep.LastSeq, opts.SnapshotAt); ok {
+				rep.add(FindingError, FindTruncated, seq, "%s holds seq %d from before this bundle was created (%s), but the bundle ends at seq %d: tail truncated",
+					src, seq, opts.SnapshotAt.UTC().Format(time.RFC3339), rep.LastSeq)
+			} else {
+				rep.Notes = append(rep.Notes, fmt.Sprintf("the external copy holds events up to seq %d written after this bundle was created; not compared", extMax))
+			}
+		default:
+			rep.add(FindingError, FindTruncated, extMax, "%s holds seq %d, but the chain ends at seq %d: tail truncated (%d events missing)",
+				extSrc, extMax, rep.LastSeq, extMax-rep.LastSeq)
+		}
 	}
 	if rep.Events == 0 && opts.After == nil {
 		rep.add(FindingError, FindMalformed, 0, "no events")
@@ -772,4 +811,17 @@ func checkPruneRecord(rep *Report, ev *eventFields, need *pruneReq, opts *Verify
 		return true
 	}
 	return false
+}
+
+// externalBefore finds external evidence of an event after last that existed at snapshot.
+func externalBefore(ext []ExternalCheckpoint, extTS map[int64]time.Time, evs map[int64]ExternalEvent, last int64, snapshot time.Time) (int64, string, bool) {
+	for _, x := range ext {
+		if t, ok := extTS[x.Seq]; ok && x.Seq > last && !t.After(snapshot) {
+			return x.Seq, x.Source, true
+		}
+	}
+	if e, ok := evs[last+1]; ok && !e.TS.IsZero() && !e.TS.After(snapshot) {
+		return last + 1, e.Object, true
+	}
+	return 0, "", false
 }

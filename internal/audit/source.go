@@ -316,6 +316,10 @@ func VerifyBundleDir(ctx context.Context, dir string, opts VerifyOptions) (*Repo
 	if m.From != nil || m.To != nil {
 		opts.RangeStart = true
 	}
+	// Compare with external copies only within the bundle: a limited end is expected, and data
+	// written after the export is no evidence of truncation.
+	opts.RangeEnd = m.To != nil
+	opts.SnapshotAt = m.Created
 	rep, err := verifyChain(ctx, &dirSource{dir: dir, manifest: m}, opts)
 	return rep, m, err
 }

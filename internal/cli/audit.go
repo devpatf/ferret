@@ -245,8 +245,7 @@ func runVerify(cmd *cobra.Command, input string, f *verifyFlags) error {
 		return err
 	}
 	var rep *audit.Report
-	var recChecks []string
-	var recErrs []string
+	var recChecks, recErrs, recMissing []string
 	if isDB {
 		first, _, err := audit.SeqRange(ctx, input)
 		if err != nil {
@@ -285,23 +284,24 @@ func runVerify(cmd *cobra.Command, input string, f *verifyFlags) error {
 		if err != nil {
 			return err
 		}
-		recChecks, recErrs = verifyBundleRecordings(dir, m, rep)
+		recChecks, recErrs, recMissing = verifyBundleRecordings(dir, m, rep)
 	}
 	ok := rep.OK && len(recErrs) == 0
 	if f.jsonOut {
 		out := struct {
 			*audit.Report
-			OK               bool     `json:"ok"`
-			RecordingsOK     []string `json:"recordings_ok,omitempty"`
-			RecordingsFailed []string `json:"recordings_failed,omitempty"`
-		}{rep, ok, recChecks, recErrs}
+			OK                bool     `json:"ok"`
+			RecordingsOK      []string `json:"recordings_ok,omitempty"`
+			RecordingsFailed  []string `json:"recordings_failed,omitempty"`
+			RecordingsMissing []string `json:"recordings_missing,omitempty"`
+		}{rep, ok, recChecks, recErrs, recMissing}
 		enc := json.NewEncoder(cmd.OutOrStdout())
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(out); err != nil {
 			return err
 		}
 	} else {
-		printReport(cmd.OutOrStdout(), input, rep, recChecks, recErrs)
+		printReport(cmd.OutOrStdout(), input, rep, recChecks, recErrs, recMissing)
 	}
 	if !ok {
 		return errors.New("verification FAILED")
@@ -323,11 +323,28 @@ func isSQLite(path string) (bool, error) {
 // verifyBundleRecordings checks the recordings in a bundle against their recording.sealed events
 // in the verified chain: chunk chains (with --include-recordings) and heads, chunk counts and sizes.
 // The recording manifests are not authenticated and never decide the result.
-func verifyBundleRecordings(dir string, m *audit.BundleManifest, rep *audit.Report) (ok, failed []string) {
+//
+// Every recording sealed in the verified range must be in the bundle, unless the export recorded it
+// as absent on the bastion (missing: reported, but not a failure).
+func verifyBundleRecordings(dir string, m *audit.BundleManifest, rep *audit.Report) (ok, failed, missing []string) {
 	root := filepath.Join(dir, "recordings")
 	entries, err := os.ReadDir(root)
-	if err != nil {
-		return nil, nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, []string{err.Error()}, nil
+	}
+	absent := map[string]bool{}
+	for _, id := range m.RecordingsMissing {
+		absent[id] = true
+	}
+	for id, seal := range rep.Recordings {
+		if _, err := os.Stat(filepath.Join(root, id, recording.ManifestFile)); err == nil {
+			continue
+		}
+		if absent[id] {
+			missing = append(missing, fmt.Sprintf("%s (sealed at seq %d): not on the bastion at export time (pruned or deleted)", id, seal.Seq))
+		} else {
+			failed = append(failed, fmt.Sprintf("%s: sealed at seq %d but missing from the bundle (removed after the export)", id, seal.Seq))
+		}
 	}
 	for _, e := range entries {
 		if !e.IsDir() {
@@ -365,10 +382,11 @@ func verifyBundleRecordings(dir string, m *audit.BundleManifest, rep *audit.Repo
 	}
 	sort.Strings(ok)
 	sort.Strings(failed)
-	return ok, failed
+	sort.Strings(missing)
+	return ok, failed, missing
 }
 
-func printReport(w io.Writer, input string, r *audit.Report, recOK, recFailed []string) {
+func printReport(w io.Writer, input string, r *audit.Report, recOK, recFailed, recMissing []string) {
 	fmt.Fprintf(w, "Ferret audit verification: %s\n", input)
 	fmt.Fprintf(w, "  events      %d (seq %d–%d), head %s\n", r.Events, r.FirstSeq, r.LastSeq, short(r.Head.Hash))
 	fmt.Fprintf(w, "  checkpoints %d verified of %d, TSA tokens %d verified of %d\n", r.CheckpointsVerified, r.Checkpoints, r.TSAVerified, r.TSATokens)
@@ -393,6 +411,9 @@ func printReport(w io.Writer, input string, r *audit.Report, recOK, recFailed []
 	}
 	for _, s := range recFailed {
 		fmt.Fprintf(w, "  recording   FAILED %s\n", s)
+	}
+	for _, s := range recMissing {
+		fmt.Fprintf(w, "  recording   NOT INCLUDED %s\n", s)
 	}
 	for _, f := range r.Findings {
 		fmt.Fprintf(w, "  %s\n", f)

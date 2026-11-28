@@ -1,10 +1,14 @@
 package audit
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -295,4 +299,87 @@ func TestS3SinkStalePendingTSA(t *testing.T) {
 	if st != "failed" {
 		t.Fatalf("tsa_state %s", st)
 	}
+}
+
+// TestVerifyDetailsL8 covers the verification details of L8.
+func TestVerifyDetailsL8(t *testing.T) {
+	ctx := context.Background()
+	t.Run("external checkpoints need a trusted key", func(t *testing.T) {
+		e, key := tamperFixture(t)
+		ext, _ := externalFromDB(t, e.dbPath())
+		other, _ := generateSigner()
+		rep, _ := VerifyDB(ctx, e.dbPath(), VerifyOptions{SealKey: key, External: ext,
+			TrustedKeys: []string{base64.StdEncoding.EncodeToString(other.pub)}})
+		if !findingWith(rep, FindKeyUntrusted, "external checkpoint") || rep.ExternalCheckpoints != 0 {
+			t.Fatalf("untrusted external checkpoints: %v", errorCodes(rep))
+		}
+		unsigned := []ExternalCheckpoint{{Source: "s3://worm/", Seq: ext[0].Seq, Hash: ext[0].Hash}}
+		if rep, _ := VerifyDB(ctx, e.dbPath(), VerifyOptions{SealKey: key, External: unsigned}); !findingWith(rep, FindExternalMismatch, "not signed") {
+			t.Fatalf("unsigned external checkpoint: %v", errorCodes(rep))
+		}
+	})
+	t.Run("ts never decreases", func(t *testing.T) {
+		e, key := tamperFixture(t)
+		r := openRaw(t, e.dbPath())
+		sk, _, s := e.stolenKeys(t)
+		ev := r.event(5)
+		ev.TS = r.event(4).TS.Add(-time.Second)
+		r.put(ev)
+		r.rehashFrom(5, sk, nil, s)
+		r.db.Close()
+		rep, _ := VerifyDB(ctx, e.dbPath(), VerifyOptions{SealKey: key})
+		if !hasFinding(rep, FindTSRegression) {
+			t.Fatalf("ts regression: %v", errorCodes(rep))
+		}
+	})
+	t.Run("bundles are compared within their range", func(t *testing.T) {
+		e := newEnv(t)
+		e.clock = &fakeClock{t: time.Now().UTC().Add(-2 * time.Hour)}
+		l := e.open()
+		vks, _ := l.SealSetup()
+		key, _ := ParseVerificationKey(vks)
+		emitN(t, l, 10)
+		l.Checkpoint(ctx)
+		mid := e.clock.Now()
+		e.clock.Add(time.Minute)
+		emitN(t, l, 10)
+		l.Checkpoint(ctx)
+		export := func(o ExportOptions) string {
+			var buf bytes.Buffer
+			if err := ExportDB(ctx, e.dbPath(), o, &buf); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			if err := ExtractBundle(&buf, dir); err != nil {
+				t.Fatal(err)
+			}
+			return dir
+		}
+		partial := export(ExportOptions{To: mid})
+		full := export(ExportOptions{})
+		// the chain continues after the export (checkpoints signed later than the bundle)
+		e.clock.Add(3 * time.Hour)
+		emitN(t, l, 5)
+		l.Checkpoint(ctx)
+		l.Close()
+		ext, maxSeq := externalFromDB(t, e.dbPath())
+		for name, dir := range map[string]string{"partial": partial, "full": full} {
+			rep, m, err := VerifyBundleDir(ctx, dir, VerifyOptions{SealKey: key, External: ext, ExternalMaxSeq: maxSeq})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !rep.OK || hasFinding(rep, FindTruncated) || m.LastSeq >= maxSeq {
+				t.Fatalf("%s bundle: false positive %v", name, errorCodes(rep))
+			}
+		}
+		// a full bundle cut short after its creation is still detected
+		p := filepath.Join(full, bundleEvents)
+		b, _ := os.ReadFile(p)
+		lines := bytes.SplitAfter(b, []byte("\n"))
+		os.WriteFile(p, bytes.Join(lines[:len(lines)-6], nil), 0o600)
+		rep, _, _ := VerifyBundleDir(ctx, full, VerifyOptions{SealKey: key, External: ext, ExternalMaxSeq: maxSeq})
+		if !hasFinding(rep, FindTruncated) {
+			t.Fatalf("truncated full bundle: %v", errorCodes(rep))
+		}
+	})
 }
