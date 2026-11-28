@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Serialised Go wrapper: at most ONE go command (build/test/vet/run/mod tidy) runs at a time
+# on this machine, across all worktrees and agents. Always use this instead of `go`.
+set -euo pipefail
+export GOMAXPROCS="${GOMAXPROCS:-6}"
+export GOFLAGS="${GOFLAGS:--p=4}"
+exec "$(dirname "$0")/with-go-lock" nice -n 10 go "$@"

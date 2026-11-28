@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Run any command that compiles Go (go, `docker build` of Go images, goreleaser …) while holding the
+# machine-wide Go build lock, so only one Go compile runs at a time on this machine.
+#   scripts/with-go-lock sudo docker build -f deploy/Dockerfile .
+# The lock file is shared with other projects on the same machine on purpose.
+set -euo pipefail
+LOCK="${GO_BUILD_LOCK:-${XDG_RUNTIME_DIR:-/tmp}/warrener-go.lock}"
+exec flock "$LOCK" "$@"

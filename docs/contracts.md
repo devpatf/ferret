@@ -1,0 +1,347 @@
+# Ferret contracts
+
+Binding interfaces between components. **Change this file in the same commit as the code that needs the
+change.** The spec (`docs/superpowers/specs/2026-11-28-ferret-v1-design.md`) describes the *why*; this file
+the *exact shapes*.
+
+## 1. Package ownership
+
+| Package / path | Owner (work stream) | Notes |
+|---|---|---|
+| `internal/core`, `internal/store`, `internal/policy`, `internal/secrets`, `internal/config`, `internal/ids`, `internal/sessions`, `internal/buildinfo`, `internal/cli/root.go` | foundation | additive changes by others are OK (new store methods in **new files** `internal/store/<area>.go`) |
+| `internal/audit/event.go` | foundation | the Event/Emitter contract; audit stream implements the rest of `internal/audit` |
+| `internal/sshd`, `internal/intercept`, `internal/proxy`, `internal/connector`, `internal/ca` | **ssh** | |
+| `internal/audit/*` (except event.go), `internal/recording`, `internal/cli/audit.go`, `docs/audit-format.md` | **audit** | |
+| `internal/auth`, `internal/api`, `internal/notify`, `internal/jit`, `internal/webui`, `internal/cli/client*.go`, `internal/cli/admin.go`, `internal/cli/apply.go`, `docs/openapi.yaml` | **api** | |
+| `web/` | **web** | React SPA |
+| `internal/server`, `internal/cli/server.go`, `deploy/`, `test/e2e/` | integration | wires everything |
+
+Rules for all streams:
+- Never call `go` directly: `scripts/go build ./...`, `scripts/go test ./...` (machine-wide lock).
+- Consumers define **narrow interfaces in their own package** for what they need from other streams
+  (Go idiom). Use the exact method signatures from §4 so the integration layer can pass the real types.
+- State DB migrations: `internal/store/migrations/state/NNNN_*.sql`, ranges: 0001–0099 foundation,
+  0100–0199 api, 0200–0299 audit/recording, 0300–0399 ssh. The audit DB has its own migration set owned by
+  the audit stream.
+- Every security-relevant action emits an audit event via `audit.Emitter` **before** it takes effect where
+  possible; if `Emit` fails, abort (fail-closed).
+- JSON is `snake_case`; times RFC 3339 UTC; IDs are prefixed strings (`ids.New`).
+- Neutral example data only (public repo): `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`,
+  `10.42.42.0/24`, `ferret.example.com`, users alice/bob/carol, hosts db01/cobalt/hydra.
+- Tests: table-driven unit tests; tests that need SQLite use a temp dir (`store.OpenState`).
+
+## 2. Data directory
+
+```
+<data_dir>/ferret.db            state (store)
+<data_dir>/audit.db             audit chain, checkpoints, outbox (audit)
+<data_dir>/seal.key             forward-secure seal key (audit), mode 0600
+<data_dir>/keys/                encrypted CA/signing keys are stored in settings, not here
+<data_dir>/host_ed25519_key     Ferret's own SSH host key (ssh), mode 0600, unencrypted like sshd's
+<data_dir>/recordings/YYYY/MM/<recording-id>/   (recording)
+```
+
+CA private keys and the audit signing key are stored encrypted (`secrets.Box`) in `settings`
+(`ca.user`, `ca.host`, `ca.target`, `audit.signing_key`), purpose strings `ca:user`, `ca:host`,
+`ca:target`, `audit:signing`.
+
+## 3. Audit events
+
+Contract: `internal/audit/event.go`. Who emits what:
+
+| Stream | Events |
+|---|---|
+| ssh | `auth.attempt`, `auth.success`, `auth.failure` (SSH), `cert.issued` (target certs: data.kind=target), `session.started/ended/terminated`, `channel.opened/denied`, `exec`, `sftp.op`, `forward.opened/closed`, `policy.decision` (denials), `hostkey.mismatch`, `grant.used`, `ticket.used` |
+| audit | `audit.checkpoint`, `audit.verify.result`, `audit.sink.lag`, `audit.retention.pruned`, `audit.exported`, `seal.rotated`, `key.rotated` (signing key), `recording.checkpoint`, `recording.sealed`, `system.started/stopped` (via integration) |
+| api | web `auth.*`, `auth.breakglass`, `auth.logout`, `auth.approval`, `cert.issued` (user certs), `cert.revoked`, `recording.viewed`, `session.watched`, `session.terminated` (by admin), `request.*`, `grant.revoked/expired`, `ticket.created`, `config.changed`, `user.changed`, `role.changed`, `policy.changed`, `target.changed`, `hostkey.pinned`, `token.changed`, `dualcontrol` |
+
+`data` must never contain secrets. For config diffs use `{"before": …, "after": …}` with secret fields
+replaced by `"<redacted:sha256:<first 12 hex>>"`.
+
+## 4. Go APIs between streams
+
+### 4.1 audit (implemented by **audit**, consumed by api/ssh/integration)
+
+```go
+package audit
+
+type Options struct {
+    Path        string          // audit.db
+    SealKeyPath string          // seal.key
+    Box         *secrets.Box    // to encrypt the signing key in settings
+    Settings    SettingsStore   // Get/SetSetting from *store.Store
+    Alerter     Alerter         // may be nil
+    Logger      *slog.Logger
+    Now         func() time.Time
+}
+type SettingsStore interface {
+    GetSetting(ctx context.Context, key string, v any) error // store.ErrNotFound if unset
+    SetSetting(ctx context.Context, key string, v any) error
+}
+type Alerter interface { Alert(ctx context.Context, severity, title, body string) }
+
+func Open(ctx context.Context, o Options) (*Log, error)    // creates audit.db/seal.key on first start
+func (l *Log) Emit(ctx context.Context, e Event) (Event, error)
+func (l *Log) Run(ctx context.Context) error               // background: checkpoints, sinks, verify, retention
+func (l *Log) Close() error
+func (l *Log) DeliveryHealthy() bool                        // DeliveryGate
+func (l *Log) Status(ctx context.Context) (*IntegrityStatus, error)
+func (l *Log) Verify(ctx context.Context, full bool) (*VerifyResult, error)
+func (l *Log) Query(ctx context.Context, f Filter) (events []Event, nextCursor string, err error)
+func (l *Log) Get(ctx context.Context, seq int64) (*Event, error)
+func (l *Log) Checkpoints(ctx context.Context, cursor string, limit int) ([]Checkpoint, string, error)
+func (l *Log) Export(ctx context.Context, o ExportOptions, w io.Writer) error   // tar bundle
+func (l *Log) Subscribe() (<-chan Event, func())          // new events (for SSE)
+func (l *Log) SealSetup() (verificationKey string, firstTime bool) // K_0 shown once at init
+func (l *Log) Sinks(ctx context.Context) ([]SinkStatus, error)
+func (l *Log) ConfigureSinks(ctx context.Context, cfg []SinkConfig) error       // validated, emits config.changed by caller
+
+type Filter struct {
+    Types []string; Actor, Target, Session, Severity, Outcome, Q string
+    From, To time.Time; Cursor string; Limit int
+}
+type IntegrityStatus struct {
+    Head          ChainPos     `json:"head"`
+    LastCheckpoint *Checkpoint `json:"last_checkpoint"`
+    SealEpoch     int64        `json:"seal_epoch"`
+    NextEpochAt   time.Time    `json:"next_epoch_at"`
+    SealFingerprint string     `json:"seal_fingerprint"`      // fingerprint of K_0 (not K_0)
+    SigningKey    string       `json:"signing_key"`           // ed25519 public key (base64)
+    LastVerify    *VerifyResult `json:"last_verify"`
+    Sinks         []SinkStatus `json:"sinks"`
+    DeliveryHealthy bool       `json:"delivery_healthy"`
+    Broken        bool         `json:"broken"`                // a verification found a break
+    EventsTotal   int64        `json:"events_total"`
+    OldestSeq     int64        `json:"oldest_seq"`
+}
+type ChainPos struct { Seq int64 `json:"seq"`; Hash string `json:"hash"`; TS time.Time `json:"ts"` }
+type Checkpoint struct {
+    Seq int64 `json:"seq"`; Hash string `json:"hash"`; TS time.Time `json:"ts"`; Epoch int64 `json:"epoch"`
+    KeyID string `json:"key_id"`; Signature string `json:"signature"`
+    TSA *TSAInfo `json:"tsa,omitempty"`; Delivered map[string]bool `json:"delivered"`
+}
+type TSAInfo struct { URL string `json:"url"`; Time time.Time `json:"time"`; Token string `json:"token"` } // token base64 DER
+type VerifyResult struct {
+    OK bool `json:"ok"`; Full bool `json:"full"`; From int64 `json:"from"`; To int64 `json:"to"` // seq range
+    Checked int64 `json:"checked"`; At time.Time `json:"at"`; Took time.Duration `json:"took_ns"`
+    Error string `json:"error,omitempty"`; BrokenAt int64 `json:"broken_at,omitempty"`
+}
+type SinkConfig struct {
+    ID string `json:"id"`; Kind string `json:"kind"` // syslog | webhook | file | s3
+    Name string `json:"name"`; Required bool `json:"required"` // counts for require_audit_delivery
+    Enabled bool `json:"enabled"`
+    Options map[string]any `json:"options"` // kind specific; secrets via "<field>_enc" handled by audit
+}
+type SinkStatus struct {
+    ID, Kind, Name string; Required, Enabled, Healthy bool
+    LagEvents int64 `json:"lag_events"`; LagSeconds float64 `json:"lag_seconds"`
+    LastDelivery *time.Time `json:"last_delivery"`; LastError string `json:"last_error,omitempty"`
+    Detail map[string]any `json:"detail,omitempty"` // e.g. s3 bucket, object lock mode/retention
+}
+type ExportOptions struct { From, To time.Time; IncludeRecordings bool; RecordingsDir string }
+```
+(JSON tags in the real code are proper per-field tags; the shapes above are normative.)
+
+### 4.2 recording (implemented by **audit**, consumed by ssh/api)
+
+```go
+package recording
+type Options struct { Dir string; Audit audit.Emitter; Logger *slog.Logger; Now func() time.Time }
+func New(o Options) (*Store, error)
+func (s *Store) Start(ctx context.Context, meta core.SessionMeta) (core.Recording, error) // core.Recorder
+func (s *Store) Open(ctx context.Context, id string) (io.ReadCloser, error)       // asciicast v2 (decompressed, concatenated chunks)
+func (s *Store) Events(ctx context.Context, id string) (io.ReadCloser, error)     // events.jsonl
+func (s *Store) Info(ctx context.Context, id string) (*Info, error)
+func (s *Store) Verify(ctx context.Context, id string) (*VerifyResult, error)
+func (s *Store) Search(ctx context.Context, q string, limit int) ([]SearchHit, error)
+func (s *Store) Prune(ctx context.Context, olderThan time.Time) (int, error)
+type Info struct { ID, SessionID string; Started time.Time; Ended *time.Time; Bytes int64; Chunks int; Duration float64; Head string; Sealed bool }
+type VerifyResult struct { OK bool; Chunks int; Head string; SealedSeq int64; Error string }
+type SearchHit struct { RecordingID, SessionID string; Offset float64; Snippet string }
+```
+Recording events (`recording.checkpoint` every 5 min, `recording.sealed` on Close) are emitted by the
+recording package through `audit.Emitter`. A failed write makes `Output`/`Event` return an error → the ssh
+layer terminates the session.
+
+### 4.3 ca (implemented by **ssh**, consumed by api)
+
+```go
+package ca
+func Open(ctx context.Context, settings SettingsStore, box *secrets.Box, certs CertStore) (*Authority, error)
+func (a *Authority) UserCAPublicKey() ssh.PublicKey
+func (a *Authority) HostCAPublicKey() ssh.PublicKey
+func (a *Authority) TargetCAPublicKey() ssh.PublicKey    // what targets put into TrustedUserCAKeys
+func (a *Authority) IssueUserCert(ctx context.Context, id *core.Identity, pub ssh.PublicKey, ttl time.Duration) (*ssh.Certificate, error)
+func (a *Authority) IssueTargetCert(pub ssh.PublicKey, login, sessionID string, perms core.Permissions, sourceAddrs []string, ttl time.Duration) (*ssh.Certificate, error)
+func (a *Authority) IssueHostCert(pub ssh.PublicKey, principals []string, ttl time.Duration) (*ssh.Certificate, error)
+func (a *Authority) Revoked(serial uint64) bool
+func (a *Authority) RevokeUser(ctx context.Context, userID string) ([]uint64, error)
+func (a *Authority) Rotate(ctx context.Context, which string) error            // "user" | "host" | "target"
+func KnownHostsLine(hostCA ssh.PublicKey, jumpSuffix string) string            // "@cert-authority *.ferret ssh-ed25519 …"
+```
+
+### 4.4 sshd (implemented by **ssh**, consumed by api/integration)
+
+```go
+package sshd
+type Options struct {
+    Config     *config.Config
+    Store      *store.Store
+    Authz      *policy.Engine          // incl. AuthorizeTicket
+    Audit      audit.Emitter
+    Delivery   audit.DeliveryGate
+    Recorder   core.Recorder
+    Registry   core.SessionRegistry
+    CA         *ca.Authority
+    Approvals  Approvals               // browser confirmation, see 4.5
+    Box        *secrets.Box
+    Logger     *slog.Logger
+}
+func New(o Options) (*Server, error)
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error
+func (s *Server) OpenTerminal(ctx context.Context, id *core.Identity, target, login string, cols, rows int) (core.Terminal, error)
+func (s *Server) TestTarget(ctx context.Context, t *core.Target) (*TargetTest, error)
+type TargetTest struct {
+    Reachable bool `json:"reachable"`; Error string `json:"error,omitempty"`
+    HostKeyType string `json:"host_key_type"`; Fingerprint string `json:"fingerprint"`; Randomart string `json:"randomart"`
+    Pinned bool `json:"pinned"`; Mismatch bool `json:"mismatch"`; AuthOK *bool `json:"auth_ok,omitempty"`; Banner string `json:"banner,omitempty"`
+}
+```
+
+### 4.5 auth → ssh: browser confirmation (implemented by **api** in `internal/auth`)
+
+```go
+type Approvals interface {
+    Begin(ctx context.Context, req core.LoginApprovalRequest) (*core.LoginApproval, error)
+    // Wait blocks until approved (returns the approving identity), denied/expired (error) or ctx done.
+    Wait(ctx context.Context, id string) (*core.Identity, error)
+    Cancel(id string)
+}
+```
+For `Purpose == confirm`, only `req.UserID` may approve, and the approval requires a fresh passkey assertion
+or an SSO login not older than 2 minutes. URL format: `<public_url>/a/<CODE>`.
+
+### 4.6 jit (implemented by **api**), consumed by ssh for messages only
+
+The ssh layer, on `Decision.NeedsApproval`, tells the user:
+`Access to <login>@<target> requires approval. Request it with: ferret request <target> --login <login> --for 2h --reason "…"`
+and the portal URL `<public_url>/targets`.
+
+## 5. HTTP API (`/api/v1`, implemented by **api**, consumed by **web** and the CLI)
+
+Authentication: cookie `ferret_session` (HttpOnly, Secure unless `dev`, SameSite=Strict, Path=/) or
+`Authorization: Bearer fer_<secret>`. State-changing requests with cookies need header `X-CSRF-Token`
+(value from `GET /api/v1/me`). Errors: `{"error":{"code":"forbidden","message":"…"}}` with codes
+`bad_request, unauthorized, forbidden, not_found, conflict, reauth_required, mfa_required, rate_limited,
+pending_dual_control, internal`. Lists: `{"items":[…],"next_cursor":"…"}` with `?cursor=&limit=`.
+
+Roles: **admin** = configuration; **auditor** = audit, integrity, recordings, sessions (read), export;
+**user** = portal/profile; approvers are determined by policy `require_approval.approvers`. Admins see
+recordings only if setting `security.admins_view_recordings` is true. Endpoints marked **R** require a
+re-auth within 10 minutes (`reauth_required` otherwise).
+
+### Auth & profile
+| Method | Path | Body → Response |
+|---|---|---|
+| GET | `/api/v1/system` | → `{version, ssh_host, jump_suffix, public_url, providers:[{id,name}], local_login: bool, passkey_login: bool, setup_required: bool}` (public) |
+| POST | `/api/v1/auth/login` | `{username,password}` → `Me` or `{mfa_required:true, mfa_token, methods:["totp","webauthn"]}` |
+| POST | `/api/v1/auth/mfa` | `{mfa_token, totp?: "123456", webauthn?: <assertion JSON>}` → `Me` |
+| POST | `/api/v1/auth/passkey/begin` | `{}` → WebAuthn request options (`{public_key:…, flow_id}`) |
+| POST | `/api/v1/auth/passkey/finish` | `{flow_id, credential}` → `Me` |
+| GET | `/auth/oidc/{provider}/start?return_to=&reauth=1` | → 302 to IdP |
+| GET | `/auth/oidc/{provider}/callback` | → 302 to `return_to` (same-origin path only) |
+| POST | `/auth/oidc/{provider}/backchannel-logout` | logout_token (form) |
+| POST | `/api/v1/auth/logout` | → 204 |
+| POST | `/api/v1/auth/reauth` | `{password?, totp?, webauthn?}` → `Me` (local) ; SSO users use `/auth/oidc/{p}/start?reauth=1` |
+| GET | `/api/v1/me` | → `Me = {user:User, groups:[], roles:[], method, auth_time, csrf_token, mfa:{totp:bool, passkeys:int}, approver: bool}` |
+| GET/POST/DELETE | `/api/v1/me/keys[/{id}]` | POST `{public_key, comment, expires_at?, sso_freshness_days?}` → SSHKey |
+| GET | `/api/v1/me/mfa` | → `[{id, kind, name, created_at, last_used_at}]` |
+| POST | `/api/v1/me/mfa/totp/begin` → `{secret, otpauth_url, enroll_id}`; `/totp/finish` `{enroll_id, code}` | |
+| POST | `/api/v1/me/mfa/webauthn/begin` → options+`flow_id`; `/webauthn/finish` `{flow_id, name, credential}` | |
+| DELETE | `/api/v1/me/mfa/{id}` **R** | |
+| GET/POST/DELETE | `/api/v1/me/tokens[/{id}]` **R**(POST) | POST `{name, scopes[], expires_in}` → `{token:{…}, secret:"fer_…"}` (secret once) |
+| GET | `/api/v1/me/ssh-config` | → `text/plain` ssh_config snippet + known_hosts line |
+
+### Portal
+| GET | `/api/v1/my/targets` | → `[{target:{id,name,description,tags}, logins:[], access:"allowed"\|"approval"\|"mfa", policy, ssh_command, jump_command, grant_until?}]` |
+| GET/POST | `/api/v1/my/requests` | POST `{target, login, duration:"2h", reason}` → AccessRequest |
+| POST | `/api/v1/my/requests/{id}/cancel` | |
+| GET | `/api/v1/approvals/{code}` | → `{id, purpose, code, source_ip, client_version, target, login, key_fp, via, expires_at, user?:{name}}` (logged-in user only; for confirm only the bound user) |
+| POST | `/api/v1/approvals/{code}/approve` | `{webauthn?: assertion}` → 204 / `reauth_required` |
+| POST | `/api/v1/approvals/{code}/deny` | → 204 (alerts admins: "this wasn't me") |
+
+### Requests & tickets
+| GET | `/api/v1/requests?status=` | approver/admin → AccessRequest[] (only those the caller may decide, admins all) |
+| POST | `/api/v1/requests/{id}/decide` | `{decision:"approved"\|"denied", comment}` (no self-approval) |
+| GET | `/api/v1/grants` ; POST `/api/v1/grants/{id}/revoke` | |
+| GET/POST/DELETE | `/api/v1/tickets[/{id}]` admin | POST `{target, login, label, valid_for:"24h", uses:1}` → `{ticket, secret}` (once) |
+
+### Sessions & recordings
+| GET | `/api/v1/sessions?active=&user=&target=&cursor=&limit=` | auditor/admin (users: own) → Session[] with `live: bool` |
+| GET | `/api/v1/sessions/{id}` | → `{session, recording?: recording.Info, live: bool}` |
+| POST | `/api/v1/sessions/{id}/terminate` | admin `{reason}` |
+| GET (WS) | `/api/v1/sessions/{id}/live` | auditor/admin; binary frames = terminal output; emits `session.watched` |
+| GET | `/api/v1/sessions/{id}/recording` | → `application/x-asciicast` (emits `recording.viewed`) |
+| GET | `/api/v1/sessions/{id}/recording/events` | → `application/x-ndjson` |
+| GET | `/api/v1/sessions/{id}/recording/verify` | → recording.VerifyResult |
+| GET | `/api/v1/recordings/search?q=` | → SearchHit[] |
+| GET (WS) | `/api/v1/terminal?target=&login=&cols=&rows=` | user; binary = data both ways; text JSON client→server `{"type":"resize","cols":…,"rows":…}`; server→client `{"type":"session","id":…}`, `{"type":"exit","reason":…}` |
+
+### Audit & integrity (auditor; admins read-only for integrity status)
+| GET | `/api/v1/audit/events?type=&actor=&target=&session=&severity=&outcome=&from=&to=&q=&cursor=&limit=` | → Event[] |
+| GET | `/api/v1/audit/events/{seq}` | → Event (+ `checkpoint` covering it if any) |
+| POST | `/api/v1/audit/export` **R** | `{from, to, include_recordings}` → `application/x-tar` |
+| GET | `/api/v1/integrity` | → IntegrityStatus |
+| POST | `/api/v1/integrity/verify` | `{full}` → VerifyResult |
+| GET | `/api/v1/integrity/checkpoints?cursor=` | → Checkpoint[] |
+
+### Configuration (admin)
+| CRUD | `/api/v1/targets[/{id}]` | Target JSON (+ `secret` write-only field for key/password auth) |
+| POST | `/api/v1/targets/{id}/test` | → sshd.TargetTest |
+| POST | `/api/v1/targets/{id}/pin` | `{fingerprint}` (must equal the last test result) |
+| CRUD | `/api/v1/users[/{id}]`, PUT `/api/v1/users/{id}/roles` `{roles:[]}`, POST `/api/v1/users/{id}/disable` | disable revokes certs, kills sessions |
+| CRUD | `/api/v1/groups[/{id}]`, PUT `/members` `{user_ids}`, PUT `/roles` `{roles}` | |
+| GET | `/api/v1/identity-providers`, `/api/v1/identity-providers/{id}/preview?user=` | read-only (from config) |
+| CRUD | `/api/v1/policies[/{id}]` | core.Policy; validated by `policy.Validate` |
+| POST | `/api/v1/policies/simulate` | `{user, target, login, action, forward_dest?, source_ip?, at?}` → core.Decision (with trace) |
+| GET/PATCH | `/api/v1/settings` | gated keys (see §6) return `202 {proposal}` when dual control is on |
+| GET | `/api/v1/dual-control` ; POST `/api/v1/dual-control/{id}/approve\|reject` | admin/auditor, not the proposer |
+| GET | `/api/v1/ca` | → `{user_ca, host_ca, target_ca, known_hosts_line}` ; POST `/api/v1/ca/rotate` **R** `{which}` |
+| GET/PUT | `/api/v1/audit/sinks` **R**(PUT) | SinkConfig[] (gated) |
+
+### CLI login
+| GET | `/cli/login?port=&state=&code_challenge=&code_challenge_method=S256` | browser; after web login shows a consent page, then 302 `http://127.0.0.1:<port>/callback?code=&state=` |
+| POST | `/api/v1/cli/exchange` | `{code, code_verifier, public_key}` → `{certificate, valid_before, token, token_expires_at, ssh_host, jump_suffix, known_hosts_line, user}` (token: scope `cli`, 8h) |
+| POST | `/api/v1/certs/user` | bearer (`cli`) `{public_key}` → `{certificate, valid_before}` |
+
+### Streams & ops
+| GET (SSE) | `/api/v1/events` | `event: session.started\|session.ended\|request.created\|request.decided\|integrity\|audit` `data: <json>`; filtered by role |
+| GET | `/healthz`, `/readyz`, `/metrics` | |
+
+The SPA is served for every other `GET` path (history routing). Web routes: `/login`, `/a/:code`,
+`/targets`, `/terminal`, `/requests`, `/sessions`, `/sessions/:id`, `/audit`, `/audit/:seq`, `/integrity`,
+`/config/targets`, `/config/users`, `/config/groups`, `/config/idp`, `/config/policies`, `/config/tickets`,
+`/settings`, `/profile`, `/cli/login`.
+
+## 6. Settings keys
+
+| Key | Type | Default | Gated (dual control) |
+|---|---|---|---|
+| `security.sso_only` | bool | false | no |
+| `security.dual_control` | bool | false | yes (turning it **off**) |
+| `security.admins_view_recordings` | bool | false | yes (turning it on) |
+| `security.require_same_ip` | bool | false | no |
+| `security.browser_login` | bool | true | no |
+| `retention.recordings_days` | int | 90 | yes (shortening) |
+| `retention.audit_days` | int | 365 | yes (shortening) |
+| `audit.sinks` | SinkConfig[] | [] | yes (removing/disabling/marking not required) |
+| `audit.tsa_url` | string | "" | no |
+| `notify.webhooks` | `[{id,url,secret_enc,events[]}]` | [] | no |
+| `notify.ntfy` | `{url, topic, token_enc}` | null | no |
+| `ssh.banner` | string | config | no |
+
+## 7. Embedding the SPA
+
+`internal/webui` (api) embeds `internal/webui/dist`. The web stream's Vite build writes to
+`internal/webui/dist/app/` (git-ignored). If `app/index.html` is missing, `webui` serves
+`dist/placeholder.html` ("UI not built – run `npm run build` in web/").
