@@ -327,6 +327,8 @@ enrollment upgrades the session (new cookie, new CSRF token, returned as `Me`).
 | POST | `/api/v1/setup/finish` | `{token, setup_id, password, totp?: "123456", webauthn?: <assertion of a *registration*: {flow_id, credential}>}` → `Me` (creates the first admin, logs in) |
 
 The setup token is printed in the server log as `<public_url>/setup?token=…` (web route `/setup`).
+While `setup_required` is true, SSO logins are rejected (`/auth/oidc/{p}/start` and the callback redirect
+to `/login?error=…`) so that no SSO user can be provisioned before the first local administrator exists.
 
 ### Portal
 | GET | `/api/v1/my/targets` | → list of `{target:{id,name,description,tags}, logins:[], access:"allowed"\|"approval"\|"mfa", policy, ssh_command, jump_command, grant_until?}` |

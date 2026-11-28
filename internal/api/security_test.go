@@ -95,3 +95,36 @@ func TestSecSSOSessionWithoutProviderRejected(t *testing.T) {
 		t.Fatalf("SSO user session without provider accepted: %d", r.Code)
 	}
 }
+
+// L7: an SSO login before the first-run setup must not provision a user (which would make the
+// setup impossible forever).
+func TestSecNoOIDCProvisioningBeforeSetup(t *testing.T) {
+	idp := authtest.NewIdP()
+	defer idp.Server.Close()
+	h := oidcHarnessNoSetup(t, idp)
+	if _, err := h.auth.InitSetup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	idp.SetClaims(map[string]any{"sub": "sub-mallory", "preferred_username": "mallory", "groups": []any{"db-team"}})
+	c := h.client()
+	if r := c.do("GET", "/auth/oidc/corp/start", nil); r.Code != 302 || !strings.HasPrefix(r.Header().Get("Location"), "/login?error=") {
+		t.Fatalf("SSO start before setup: %d %s", r.Code, r.Header().Get("Location"))
+	}
+	// a flow started before (or crafted) is rejected at the callback as well
+	_ = h.st.CreateUser(context.Background(), &core.User{Name: "tmp"})
+	r := c.do("GET", "/auth/oidc/corp/start", nil)
+	_ = h.st.DeleteUser(context.Background(), mustUser(h, "tmp").ID)
+	cb, err := idp.Authorize(r.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r = c.do("GET", strings.TrimPrefix(cb.String(), origin), nil); !strings.HasPrefix(r.Header().Get("Location"), "/login?error=") {
+		t.Fatalf("SSO callback before setup accepted: %s", r.Header().Get("Location"))
+	}
+	if _, err := h.st.GetUserByName(context.Background(), "mallory"); err == nil {
+		t.Fatal("SSO user provisioned before setup")
+	}
+	if !h.auth.SetupRequired(context.Background()) {
+		t.Fatal("setup no longer possible")
+	}
+}

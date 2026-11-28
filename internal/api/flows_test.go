@@ -292,6 +292,12 @@ func TestPasskeyRegistrationLoginAndConfirm(t *testing.T) {
 // ---------- OIDC ----------
 
 func oidcHarness(t *testing.T, idp *authtest.IdP) *harness {
+	h := oidcHarnessNoSetup(t, idp)
+	h.user("admin0", core.RoleAdmin) // first-run setup done (SSO logins are rejected before)
+	return h
+}
+
+func oidcHarnessNoSetup(t *testing.T, idp *authtest.IdP) *harness {
 	return newHarness(t, func(c *config.Config) {
 		c.OIDC = []config.OIDCProvider{{ID: "corp", Name: "Corp SSO", Issuer: idp.Issuer(), ClientID: idp.ClientID, ClientSecret: idp.ClientSecret,
 			Scopes: []string{"openid", "profile", "email", "groups"}, GroupsClaim: "groups", UsernameClaim: "preferred_username",

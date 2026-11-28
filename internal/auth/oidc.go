@@ -25,6 +25,9 @@ import (
 	"github.com/devpatf/ferret/internal/store"
 )
 
+// ErrSetupRequired rejects SSO logins before the first-run setup created the first administrator.
+var ErrSetupRequired = fmt.Errorf("%w: first-run setup is not complete; create the first administrator first", ErrForbidden)
+
 // OIDCBindCookie binds an authorization request to the browser that started it (login CSRF).
 const OIDCBindCookie = "ferret_oidc"
 
@@ -160,6 +163,9 @@ func (o *OIDC) Start(ctx context.Context, providerID, returnTo string, reauth bo
 	}
 	if reauth && current == nil {
 		return nil, ErrSessionInvalid
+	}
+	if o.s.SetupRequired(ctx) {
+		return nil, ErrSetupRequired
 	}
 	bind := ids.HexToken(32)
 	st := &oidcState{
@@ -374,6 +380,11 @@ func (o *OIDC) Callback(ctx context.Context, providerID, state, code, idpError, 
 		return fail("claims", nil, nil)
 	}
 	m := MapClaims(&p.cfg, claims)
+	// First-run setup creates the first (local) administrator; an SSO user provisioned before that
+	// would make the setup impossible.
+	if o.s.SetupRequired(ctx) {
+		return fail("setup_required", nil, ErrSetupRequired)
+	}
 	u, provisioned, err := o.resolveUser(ctx, &p.cfg, idt.Subject, m)
 	if err != nil {
 		return fail("provisioning", nil, err)
