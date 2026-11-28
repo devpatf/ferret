@@ -1,4 +1,4 @@
-// Neutral example data in the shapes of docs/contracts.md (dev mock only).
+// Neutral example data in the shapes of the Go backend (internal/api handlers, docs/contracts.md §5); dev mock only.
 import { createHash, randomBytes } from "node:crypto";
 
 export const T0 = Date.now();
@@ -19,7 +19,7 @@ export const system = {
 };
 
 export interface MockUser { id: string; name: string; email?: string; display_name?: string; status: string; source: string; created_at: string; last_sso_at?: string; break_glass: boolean; roles: string[]; groups: string[] }
-export interface MockGroup { id: string; name: string; source: string; idp_ref?: string; members: string[]; roles: string[] }
+export interface MockGroup { id: string; name: string; source: string; idp_ref?: string; members: string[]; roles: string[]; managed_by: string }
 export const users: MockUser[] = [
   { id: "u_alice", name: "alice", email: "alice@example.com", display_name: "Alice Example", status: "active", source: "oidc:corp", created_at: ago(86400 * 200), last_sso_at: ago(360), break_glass: false, roles: ["admin", "auditor"], groups: ["sre", "oncall", "db-owners"] },
   { id: "u_bob", name: "bob", email: "bob@example.com", display_name: "Bob Example", status: "active", source: "oidc:corp", created_at: ago(86400 * 150), last_sso_at: ago(7500), break_glass: false, roles: ["user"], groups: ["developers"] },
@@ -31,22 +31,22 @@ export const users: MockUser[] = [
 ];
 
 export const groups: MockGroup[] = [
-  { id: "g_sre", name: "sre", source: "idp", idp_ref: "corp:sre", members: ["u_alice", "u_erin"], roles: [] },
-  { id: "g_oncall", name: "oncall", source: "idp", idp_ref: "corp:oncall", members: ["u_alice"], roles: [] },
-  { id: "g_dbowners", name: "db-owners", source: "idp", idp_ref: "corp:db-owners", members: ["u_alice"], roles: [] },
-  { id: "g_dev", name: "developers", source: "idp", idp_ref: "corp:developers", members: ["u_bob", "u_erin"], roles: [] },
-  { id: "g_aud", name: "auditors", source: "idp", idp_ref: "corp:auditors", members: ["u_carol"], roles: ["auditor"] },
-  { id: "g_con", name: "contractors", source: "local", members: ["u_dave"], roles: [] },
+  { id: "g_sre", name: "sre", source: "idp", idp_ref: "corp:sre", members: ["u_alice", "u_erin"], roles: [], managed_by: "ui" },
+  { id: "g_oncall", name: "oncall", source: "idp", idp_ref: "corp:oncall", members: ["u_alice"], roles: [], managed_by: "ui" },
+  { id: "g_dbowners", name: "db-owners", source: "idp", idp_ref: "corp:db-owners", members: ["u_alice"], roles: [], managed_by: "ui" },
+  { id: "g_dev", name: "developers", source: "idp", idp_ref: "corp:developers", members: ["u_bob", "u_erin"], roles: [], managed_by: "ui" },
+  { id: "g_aud", name: "auditors", source: "idp", idp_ref: "corp:auditors", members: ["u_carol"], roles: ["auditor"], managed_by: "ui" },
+  { id: "g_con", name: "contractors", source: "local", members: ["u_dave"], roles: [], managed_by: "ui" },
 ];
 
 const fp = (n: string) => "SHA256:" + b64("hostkey-" + n).slice(0, 43);
 export const targets = [
-  { id: "t_db01", name: "db01", address: "10.42.42.11", port: 22, tags: { env: "prod", role: "db" }, auth: "ferret-ca", host_key_pins: [fp("db01")], description: "Primary PostgreSQL", enabled: true, managed_by: "ui", created_at: ago(86400 * 160), updated_at: ago(86400 * 3) },
-  { id: "t_db02", name: "db02", address: "10.42.42.12", port: 22, tags: { env: "prod", role: "db" }, auth: "ferret-ca", host_key_pins: [fp("db02")], description: "PostgreSQL replica", enabled: true, managed_by: "ui", created_at: ago(86400 * 160), updated_at: ago(86400 * 30) },
-  { id: "t_cobalt", name: "cobalt", address: "10.42.42.21", port: 22, tags: { env: "prod", role: "web" }, auth: "ferret-ca", host_key_pins: [fp("cobalt")], enabled: true, managed_by: "file", created_at: ago(86400 * 90), updated_at: ago(86400 * 9) },
-  { id: "t_hydra", name: "hydra", address: "10.42.42.31", port: 22, tags: { env: "staging", role: "k8s" }, auth: "key", host_key_pins: [fp("hydra")], enabled: true, managed_by: "ui", created_at: ago(86400 * 70), updated_at: ago(86400 * 1) },
-  { id: "t_runner", name: "build-runner", address: "10.42.42.41", port: 2222, tags: { env: "ci" }, auth: "ferret-ca", host_key_pins: [] as string[], enabled: true, managed_by: "ui", created_at: ago(86400 * 10), updated_at: ago(86400 * 10) },
-  { id: "t_ledger", name: "ledger", address: "10.42.42.51", port: 22, tags: { env: "prod", role: "db", pci: "" }, auth: "ferret-ca", host_key_pins: [fp("ledger")], description: "Payments ledger", enabled: true, managed_by: "ui", created_at: ago(86400 * 200), updated_at: ago(86400 * 60) },
+  { id: "t_db01", name: "db01", address: "192.0.2.11", port: 22, tags: { env: "prod", role: "db" }, auth: "ferret-ca", host_key_pins: [fp("db01")], description: "Primary PostgreSQL", enabled: true, managed_by: "ui", created_at: ago(86400 * 160), updated_at: ago(86400 * 3) },
+  { id: "t_db02", name: "db02", address: "192.0.2.12", port: 22, tags: { env: "prod", role: "db" }, auth: "ferret-ca", host_key_pins: [fp("db02")], description: "PostgreSQL replica", enabled: true, managed_by: "ui", created_at: ago(86400 * 160), updated_at: ago(86400 * 30) },
+  { id: "t_cobalt", name: "cobalt", address: "192.0.2.21", port: 22, tags: { env: "prod", role: "web" }, auth: "ferret-ca", host_key_pins: [fp("cobalt")], enabled: true, managed_by: "file", created_at: ago(86400 * 90), updated_at: ago(86400 * 9) },
+  { id: "t_hydra", name: "hydra", address: "192.0.2.31", port: 22, tags: { env: "staging", role: "k8s" }, auth: "key", host_key_pins: [fp("hydra")], enabled: true, managed_by: "ui", created_at: ago(86400 * 70), updated_at: ago(86400 * 1) },
+  { id: "t_runner", name: "build-runner", address: "192.0.2.41", port: 2222, tags: { env: "ci" }, auth: "ferret-ca", host_key_pins: [] as string[], enabled: true, managed_by: "ui", created_at: ago(86400 * 10), updated_at: ago(86400 * 10) },
+  { id: "t_ledger", name: "ledger", address: "192.0.2.51", port: 22, tags: { env: "prod", role: "db", pci: "" }, auth: "ferret-ca", host_key_pins: [fp("ledger")], description: "Payments ledger", enabled: true, managed_by: "ui", created_at: ago(86400 * 200), updated_at: ago(86400 * 60) },
 ];
 
 export function randomart(seed: string): string {
@@ -106,8 +106,8 @@ export const myRequests = [
   { id: "r_11", user_id: "u_alice", user_name: "alice", target_id: "t_ledger", target_name: "ledger", login: "readonly", reason: "Quarterly access review", duration: "2h0m0s", policy: "pci-ledger", status: "approved", approvals: [{ user_id: "u_carol", user_name: "carol", decision: "approved", at: ago(86400 * 3) }], required: 1, created_at: ago(86400 * 3 + 600), decided_at: ago(86400 * 3), grant_id: "gr_9" },
 ];
 export const grants = [
-  { id: "gr_1", user_id: "u_dave", user_name: "dave", target_id: "t_ledger", target_name: "ledger", login: "readonly", valid_from: ago(15000), valid_until: iso(T0 + 3600_000), source: "request", request_id: "r_3" },
-  { id: "gr_2", user_id: "u_alice", user_name: "alice", target_id: "t_db02", target_name: "db02", login: "root", valid_from: ago(1800), valid_until: iso(T0 + 5400_000), source: "request" },
+  { id: "gr_1", user_id: "u_dave", target_id: "t_ledger", login: "readonly", valid_from: ago(15000), valid_until: iso(T0 + 3600_000), source: "request", request_id: "r_3" },
+  { id: "gr_2", user_id: "u_alice", target_id: "t_db02", login: "root", valid_from: ago(1800), valid_until: iso(T0 + 5400_000), source: "request" },
 ];
 
 export const sessions = [
@@ -167,10 +167,10 @@ export function eventsFor(): string {
   return [
     { t: 0, kind: "channel.opened", data: { channel: "shell", pty: "xterm-256color 100×26" } },
     { t: 38.2, kind: "channel.opened", data: { channel: "sftp" } },
-    { t: 41.4, kind: "sftp.op", data: { op: "upload", path: "/etc/pgbouncer/pgbouncer.ini", bytes: 2150 } },
+    { t: 41.4, kind: "sftp.op", data: { op: "upload", path: "/etc/pgbouncer/pgbouncer.ini", bytes_written: 2150, outcome: "success" } },
     { t: 72, kind: "forward.opened", data: { dest: "127.0.0.1:5432" } },
     { t: 120, kind: "recording.checkpoint", data: { chunk: 1 } },
-    { t: 204, kind: "session.ended", data: { reason: "exit status 0" } },
+    { t: 204, kind: "exit", data: { kind: "exit-status", status: 0 } },
   ]
     .map((x) => JSON.stringify(x))
     .join("\n");
@@ -222,7 +222,7 @@ const TPL: Tpl[] = [
   ["session.started", "info", erin, tgt("build-runner", "ubuntu"), { policy: "ci-runners" }, "success", "s_2Mn7Rc"],
   ["exec", "info", erin, tgt("build-runner", "ubuntu"), { command: "systemctl status runner" }, "success", "s_2Mn7Rc"],
   ["policy.decision", "notice", bob, tgt("db01", "postgres"), { reason: "no rule allows postgres@db01 for bob" }, "denied"],
-  ["target.changed", "notice", alice, { kind: "target", name: "hydra" }, { before: { address: "10.42.42.30" }, after: { address: "10.42.42.31" } }, "success"],
+  ["target.changed", "notice", alice, { kind: "target", name: "hydra" }, { before: { address: "192.0.2.30" }, after: { address: "192.0.2.31" } }, "success"],
   ["hostkey.pinned", "notice", alice, { kind: "target", name: "build-runner" }, { fingerprint: fingerprint("build-runner") }, "success"],
 ];
 
@@ -300,19 +300,20 @@ export const settings: Record<string, unknown> = {
   "retention.recordings_days": 90,
   "retention.audit_days": 365,
   "audit.sinks": [
-    { id: "syslog", kind: "syslog", name: "SIEM syslog", required: true, enabled: true, options: { address: "siem.example.com:6514", tls: true, facility: "auth" } },
-    { id: "s3", kind: "s3", name: "S3 Object Lock", required: true, enabled: true, options: { bucket: "ferret-audit-example", region: "eu-central-1", prefix: "audit/", object_lock: "compliance", retention_days: 400, access_key_id: "AKIAEXAMPLE", secret_access_key_enc: "<redacted:sha256:4c1d0e9f22ab>" } },
+    { id: "syslog", kind: "syslog", name: "SIEM syslog", required: true, enabled: true, options: { address: "siem.example.com:6514", server_name: "siem.example.com", facility: 13 } },
+    { id: "s3", kind: "s3", name: "S3 Object Lock", required: true, enabled: true, options: { endpoint: "s3.example.com", bucket: "ferret-audit-example", region: "eu-central-1", prefix: "audit/", mode: "COMPLIANCE", retention_days: 400, access_key: "AKIAEXAMPLE", secret_key_enc: "<redacted:sha256:4c1d0e9f22ab>" } },
     { id: "webhook", kind: "webhook", name: "Webhook", required: false, enabled: true, options: { url: "https://hooks.example.com/ferret", secret_enc: "<redacted:sha256:9a1b77c0d3e2>" } },
   ],
   "audit.tsa_url": "https://tsa.example.com",
-  "notify.webhooks": [{ id: "wh_1", url: "https://hooks.example.com/ferret-alerts", secret_enc: "<redacted:sha256:12ab34cd56ef>", events: ["auth.breakglass", "audit.verify.result", "request.created"] }],
-  "notify.ntfy": { url: "https://ntfy.example.com", topic: "ferret-alerts", token_enc: "<redacted:sha256:aa11bb22cc33>" },
+  "notify.webhooks": [{ id: "wh_1", url: "https://hooks.example.com/ferret-alerts", secret_set: true, events: ["auth.breakglass", "audit.verify.result", "request.created"] }],
+  "notify.ntfy": { url: "https://ntfy.example.com", topic: "ferret-alerts", token_set: true },
   "ssh.banner": "Authorized use only. Sessions are recorded.",
 };
 
-export const proposals = [
-  { id: "dc_1", key: "retention.recordings_days", before: 90, after: 30, proposed_by: { id: "u_breakglass", name: "breakglass" }, created_at: ago(5400), status: "pending", reason: "Storage nearly full" },
-  { id: "dc_2", key: "security.admins_view_recordings", before: false, after: true, proposed_by: { id: "u_alice", name: "alice" }, created_at: ago(900), status: "pending" },
+export interface MockProposal { id: string; key: string; change: { before: unknown; after: unknown }; reason?: string; proposer_id: string; proposer_name: string; status: string; created_at: string; expires_at: string; decided_by?: string; decided_by_name?: string; decided_at?: string; comment?: string }
+export const proposals: MockProposal[] = [
+  { id: "dc_1", key: "retention.recordings_days", change: { before: 90, after: 30 }, proposer_id: "u_breakglass", proposer_name: "breakglass", created_at: ago(5400), expires_at: iso(T0 + 7 * 86400_000 - 5400_000), status: "pending", reason: "Storage nearly full" },
+  { id: "dc_2", key: "security.admins_view_recordings", change: { before: false, after: true }, proposer_id: "u_alice", proposer_name: "alice", created_at: ago(900), expires_at: iso(T0 + 7 * 86400_000 - 900_000), status: "pending" },
 ];
 
 export const ca = {
@@ -323,20 +324,18 @@ export const ca = {
 };
 
 export const idps = [
-  { id: "corp", name: "Example SSO", issuer: "https://sso.example.com/realms/corp", client_id: "ferret", scopes: ["openid", "profile", "email", "groups"], groups_claim: "groups", username_claim: "preferred_username", backchannel_logout: true,
-    mappings: [
-      { claim: "groups", value: "ferret-admins", role: "admin" },
-      { claim: "groups", value: "auditors", group: "auditors", role: "auditor" },
-      { claim: "groups", value: "sre", group: "sre" },
-      { claim: "groups", value: "oncall", group: "oncall" },
-      { claim: "groups", value: "db-owners", group: "db-owners" },
-      { claim: "groups", value: "developers", group: "developers" },
-    ] },
+  {
+    id: "corp", name: "Example SSO", issuer: "https://sso.example.com/realms/corp", client_id: "ferret", scopes: ["openid", "profile", "email", "groups"], groups_claim: "groups", username_claim: "preferred_username",
+    group_map: { auditors: "auditors", sre: "sre", oncall: "oncall", "db-owners": "db-owners", developers: "developers" },
+    role_map: { "ferret-admins": "admin", auditors: "auditor" },
+    allowed_groups: [] as string[],
+    auto_create: true,
+  },
 ];
 
 export const tickets = [
-  { id: "tk_1", target_id: "t_hydra", target_name: "hydra", login: "deploy", label: "Vendor support (Example Ltd)", valid_until: iso(T0 + 86400_000), uses_left: 1, created_by: "alice", created_at: ago(3600) },
-  { id: "tk_2", target_id: "t_runner", target_name: "build-runner", login: "ubuntu", label: "Pen-test 2026-Q4", valid_until: iso(T0 + 3 * 86400_000), uses_left: 5, created_by: "alice", created_at: ago(86400) },
+  { id: "tk_1", target_id: "t_hydra", login: "deploy", label: "Vendor support (Example Ltd)", valid_until: iso(T0 + 86400_000), uses_left: 1, created_by: "u_alice", created_at: ago(3600) },
+  { id: "tk_2", target_id: "t_runner", login: "ubuntu", label: "Pen-test 2026-Q4", valid_until: iso(T0 + 3 * 86400_000), uses_left: 5, created_by: "u_alice", created_at: ago(86400) },
 ];
 
 export const sshKeys = [
@@ -344,9 +343,9 @@ export const sshKeys = [
   { id: "k_2", user_id: "u_alice", fingerprint: "SHA256:" + b64("alice-yubikey").slice(0, 43), public_key: "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tExample alice@yubikey", comment: "alice@yubikey", created_at: ago(86400 * 30), expires_at: iso(T0 + 86400_000 * 335), last_used_at: ago(86400 * 2) },
 ];
 export const mfa = [
-  { id: "m_1", kind: "webauthn", name: "YubiKey 5C", created_at: ago(86400 * 120), last_used_at: ago(360) },
-  { id: "m_2", kind: "webauthn", name: "MacBook Touch ID", created_at: ago(86400 * 60), last_used_at: ago(86400 * 4) },
+  { id: "m_1", kind: "webauthn", name: "YubiKey 5C", created_at: ago(86400 * 120), last_used_at: ago(360) as string | null },
+  { id: "m_2", kind: "webauthn", name: "MacBook Touch ID", created_at: ago(86400 * 60), last_used_at: ago(86400 * 4) as string | null },
 ];
 export const tokens = [
-  { id: "tok_1", name: "terraform", scopes: ["targets:write", "policies:write"], created_at: ago(86400 * 20), expires_at: iso(T0 + 86400_000 * 70), last_used_at: ago(7200) },
+  { id: "tok_1", user_id: "u_alice", name: "terraform", scopes: ["targets:write", "policies:write"], created_at: ago(86400 * 20), expires_at: iso(T0 + 86400_000 * 70), last_used_at: ago(7200) as string | null },
 ];
