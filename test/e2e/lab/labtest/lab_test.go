@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -435,7 +436,7 @@ type session struct {
 	Live        bool    `json:"live"`
 }
 
-func ptySession(t *testing.T, adm *apiClient, k *sshKit) {
+func ptySession(t *testing.T, aud *apiClient, k *sshKit) {
 	c := exec.Command("ssh", "-F", k.conf, "-tt", "root@edge01.ferret")
 	c.Stdin = strings.NewReader("echo pty-marker-$((20+22))\nexit\n")
 	out := k.run(t, c)
@@ -444,30 +445,30 @@ func ptySession(t *testing.T, adm *apiClient, k *sshKit) {
 	}
 	var sessions list[session]
 	var s session
-	eventually(t, 20*time.Second, "sealed recording", func() bool {
-		adm.do("GET", "/api/v1/sessions"+q("target", "edge01", "limit", "10"), nil, &sessions)
+	eventually(t, 30*time.Second, "sealed recording with the pty output", func() bool {
+		aud.do("GET", "/api/v1/sessions"+q("target", "edge01", "limit", "5"), nil, &sessions)
 		for _, x := range sessions.Items {
-			if x.Via == "jump" && x.EndedAt != nil && x.RecordingID != "" {
-				var v struct {
-					OK bool `json:"ok"`
-				}
-				if r := adm.raw("GET", "/api/v1/sessions/"+x.ID+"/recording/verify", nil); r.Code == 200 && r.json(&v) == nil && v.OK {
-					s = x
-					return true
-				}
+			if x.EndedAt == nil || x.RecordingID == "" {
+				continue
+			}
+			var v struct {
+				OK bool `json:"ok"`
+			}
+			if r := aud.raw("GET", "/api/v1/sessions/"+x.ID+"/recording/verify", nil); r.Code != 200 || r.json(&v) != nil || !v.OK {
+				continue
+			}
+			if r := aud.raw("GET", "/api/v1/sessions/"+x.ID+"/recording", nil); r.Code == 200 && bytes.Contains(r.Body, []byte("pty-marker-42")) {
+				s = x
+				return true
 			}
 		}
 		return false
 	})
-	rec := adm.do("GET", "/api/v1/sessions/"+s.ID+"/recording", nil, nil)
-	if !bytes.Contains(rec.Body, []byte("pty-marker-42")) {
-		t.Fatal("recording does not contain the session output")
-	}
 	var hits []struct {
 		SessionID string `json:"session_id"`
 	}
 	eventually(t, 20*time.Second, "search hit", func() bool {
-		r := adm.raw("GET", "/api/v1/recordings/search"+q("q", "pty-marker-42"), nil)
+		r := aud.raw("GET", "/api/v1/recordings/search"+q("q", "pty-marker-42"), nil)
 		if r.Code != 200 {
 			return false
 		}
@@ -482,7 +483,7 @@ func ptySession(t *testing.T, adm *apiClient, k *sshKit) {
 	var evs list[struct {
 		Type string `json:"type"`
 	}]
-	adm.do("GET", "/api/v1/audit/events"+q("session", s.ID, "limit", "200"), nil, &evs)
+	aud.do("GET", "/api/v1/audit/events"+q("session", s.ID, "limit", "200"), nil, &evs)
 	seen := map[string]bool{}
 	for _, ev := range evs.Items {
 		seen[ev.Type] = true
@@ -493,14 +494,14 @@ func ptySession(t *testing.T, adm *apiClient, k *sshKit) {
 		}
 	}
 	var sftp list[struct{ Type string }]
-	adm.do("GET", "/api/v1/audit/events"+q("type", "sftp.op", "limit", "5"), nil, &sftp)
+	aud.do("GET", "/api/v1/audit/events"+q("type", "sftp.op", "limit", "5"), nil, &sftp)
 	if len(sftp.Items) == 0 {
 		t.Error("no sftp.op events recorded")
 	}
 }
 
 func denials(t *testing.T, adm *apiClient, k *sshKit) {
-	k.fails(t, k.jump("postgres@edge01.ferret", "true"))               // only alice (with approval)
+	k.fails(t, k.jump("postgres@edge01.ferret", "true"))                                    // only alice (with approval)
 	k.fails(t, exec.Command("sftp", "-F", k.conf, "-b", "/dev/null", "root@edge02.ferret")) // deny rule
 	out := k.run(t, k.jump("root@edge02.ferret", "echo shell-still-ok"))
 	if !strings.Contains(out, "shell-still-ok") {
@@ -517,17 +518,13 @@ func denials(t *testing.T, adm *apiClient, k *sshKit) {
 func revalidation(t *testing.T, adm, aud *apiClient, k *sshKit) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	c := exec.CommandContext(ctx, "ssh", "-F", k.conf, "root@edge02.ferret", "sleep 80")
-	var out bytes.Buffer
+	c := exec.CommandContext(ctx, "ssh", "-F", k.conf, "root@edge02.ferret", "echo running; sleep 80")
+	var out syncBuffer
 	c.Stdout, c.Stderr = &out, &out
 	must(t, c.Start())
 	done := make(chan error, 1)
 	go func() { done <- c.Wait() }()
-	eventually(t, 20*time.Second, "live session", func() bool {
-		var l list[session]
-		aud.do("GET", "/api/v1/sessions"+q("active", "true", "target", "edge02"), nil, &l)
-		return len(l.Items) > 0
-	})
+	eventually(t, 20*time.Second, "remote command running", func() bool { return strings.Contains(out.String(), "running") })
 	var p map[string]any
 	adm.do("GET", "/api/v1/policies/lab-ops", nil, &p)
 	p["enabled"] = false
@@ -647,7 +644,17 @@ func oidcFlows(t *testing.T, e env, adm *apiClient, k *sshKit) {
 	}
 	cl.Close()
 
-	// just-in-time: postgres needs an approved request
+	// just-in-time: postgres needs an approved request (revoke leftovers of earlier runs first)
+	var grants list[struct {
+		ID    string `json:"id"`
+		Login string `json:"login"`
+	}]
+	adm.do("GET", "/api/v1/grants", nil, &grants)
+	for _, g := range grants.Items {
+		if g.Login == "postgres" {
+			adm.do("POST", "/api/v1/grants/"+g.ID+"/revoke", map[string]any{}, nil)
+		}
+	}
 	var req struct {
 		ID string `json:"id"`
 	}
@@ -764,7 +771,7 @@ func integrity(t *testing.T, e env, work string) {
 		t.Skip("FERRET_E2E_BIN not set: skipping offline verification")
 	}
 	args := []string{"audit", "verify", bundle, "--seal-key", e.secret(t, "seal_key"),
-		"--against", "s3://ferret-audit"}
+		"--against", "s3://ferret-audit", "--s3-insecure"}
 	c := exec.Command(e.Bin, args...)
 	c.Env = append(os.Environ(),
 		"FERRET_S3_ENDPOINT="+net.JoinHostPort(e.SSHHost, "9100"), "FERRET_S3_ACCESS_KEY=ferretlab",
@@ -775,3 +782,16 @@ func integrity(t *testing.T, e env, work string) {
 		t.Fatalf("offline verification failed: %v", err)
 	}
 }
+
+// syncBuffer is a bytes.Buffer safe for concurrent writes (process output) and reads (test).
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+func (s *syncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }

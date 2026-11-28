@@ -56,15 +56,15 @@ type Group struct {
 }
 
 type SSHKey struct {
-	ID                string     `json:"id"`
-	UserID            string     `json:"user_id"`
-	Fingerprint       string     `json:"fingerprint"` // SHA256:…
-	PublicKey         string     `json:"public_key"`  // authorized_keys format
-	Comment           string     `json:"comment,omitempty"`
-	CreatedAt         time.Time  `json:"created_at"`
-	ExpiresAt         *time.Time `json:"expires_at,omitempty"`
-	SSOFreshnessDays  int        `json:"sso_freshness_days,omitempty"` // 0 = no requirement
-	LastUsedAt        *time.Time `json:"last_used_at,omitempty"`
+	ID               string     `json:"id"`
+	UserID           string     `json:"user_id"`
+	Fingerprint      string     `json:"fingerprint"` // SHA256:…
+	PublicKey        string     `json:"public_key"`  // authorized_keys format
+	Comment          string     `json:"comment,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
+	ExpiresAt        *time.Time `json:"expires_at,omitempty"`
+	SSOFreshnessDays int        `json:"sso_freshness_days,omitempty"` // 0 = no requirement
+	LastUsedAt       *time.Time `json:"last_used_at,omitempty"`
 }
 
 // Target authentication methods (Ferret → target).
@@ -81,8 +81,8 @@ type Target struct {
 	Port        int               `json:"port"`
 	Tags        map[string]string `json:"tags"`
 	Auth        string            `json:"auth"`
-	SecretEnc   []byte            `json:"-"` // encrypted private key or password (secrets.Box)
-	HostKeyPins []string          `json:"host_key_pins"` // SHA256 fingerprints
+	SecretEnc   []byte            `json:"-"`                 // encrypted private key or password (secrets.Box)
+	HostKeyPins []string          `json:"host_key_pins"`     // SHA256 fingerprints
 	HostCA      string            `json:"host_ca,omitempty"` // authorized_keys-format CA key trusted for host certs
 	Description string            `json:"description,omitempty"`
 	Enabled     bool              `json:"enabled"`

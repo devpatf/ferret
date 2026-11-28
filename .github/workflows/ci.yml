@@ -1,0 +1,60 @@
+# Checks: Go (format, vet, tests with the race detector, govulncheck) and the web UI (typecheck, lint,
+# tests, build). Runs as part of a release (release.yml calls it before anything is built or published)
+# or by hand from the Actions tab (Actions → ci → Run workflow).
+name: ci
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    name: web (typecheck, lint, test, build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm run lint
+          npm run test
+          npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webui
+          path: internal/webui/dist/app
+          if-no-files-found: error
+          retention-days: 3
+
+  go:
+    name: go (fmt, vet, test, vuln)
+    needs: web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v4
+        with:
+          name: webui
+          path: internal/webui/dist/app
+      - name: gofmt
+        run: |
+          out=$(gofmt -l $(git ls-files '*.go'))
+          if [ -n "$out" ]; then echo "::error::not gofmt-formatted:"; echo "$out"; exit 1; fi
+      - run: go vet ./... && go vet -tags e2e ./test/e2e/...
+      - run: go test -race -count=1 ./...
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      - name: build
+        run: CGO_ENABLED=0 go build -trimpath -o /dev/null ./cmd/ferret

@@ -1,0 +1,13 @@
+# Release image from the binaries built by the release workflow (dist/ferret-linux-<arch>).
+FROM busybox:1.37 AS datadir
+RUN mkdir -p /var/lib/ferret && chown 65532:65532 /var/lib/ferret && chmod 700 /var/lib/ferret
+
+FROM gcr.io/distroless/static-debian12:nonroot
+ARG TARGETARCH
+COPY --from=datadir --chown=65532:65532 /var/lib/ferret /var/lib/ferret
+COPY dist/ferret-linux-${TARGETARCH} /usr/bin/ferret
+USER nonroot:nonroot
+VOLUME ["/var/lib/ferret"]
+EXPOSE 2222 8080
+ENTRYPOINT ["/usr/bin/ferret"]
+CMD ["server", "--config", "/etc/ferret/ferret.yaml"]

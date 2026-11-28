@@ -1,0 +1,188 @@
+# Release: a version tag (v1.2.3, pre-releases like v1.3.0-rc.1) is the only thing that runs CI/CD here.
+#   1. checks   — the full ci.yml; nothing is published if it fails
+#   2. binaries — static ferret binaries (linux amd64/arm64, darwin amd64/arm64) with the web UI embedded,
+#                 tar.gz archives, SPDX SBOM, SHA256SUMS signed keyless with cosign (Sigstore)
+#   3. image    — ghcr.io/<owner>/ferret:1.2.3, :1.2 and :latest (not for pre-releases), linux/amd64 + arm64,
+#                 signed keyless with cosign
+#   4. release  — GitHub release with generated notes and all files
+# See docs/releasing.md.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      minor: ${{ steps.v.outputs.minor }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+      image: ${{ steps.v.outputs.image }}
+    steps:
+      - id: v
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || { echo "::error::tag $GITHUB_REF_NAME is not vX.Y.Z[-pre]"; exit 1; }
+          {
+            echo "version=$v"
+            echo "minor=$(echo "$v" | cut -d. -f1,2)"
+            echo "prerelease=$(case $v in *-*) echo true;; *) echo false;; esac)"
+            echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ferret"
+          } >> "$GITHUB_OUTPUT"
+
+  binaries:
+    needs: [checks, version]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v4
+        with:
+          name: webui
+          path: internal/webui/dist/app
+      - name: build
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          mkdir -p dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            os=${target%/*}; arch=${target#*/}
+            name=ferret-${VERSION}-${os}-${arch}
+            mkdir -p "build/$name"
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
+              -ldflags "-s -w -X github.com/devpatf/ferret/internal/buildinfo.Version=${VERSION} -X github.com/devpatf/ferret/internal/buildinfo.Commit=${GITHUB_SHA::7} -X github.com/devpatf/ferret/internal/buildinfo.Date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+              -o "build/$name/ferret" ./cmd/ferret
+            cp LICENSE README.md deploy/ferret.example.yaml deploy/ferret.service "build/$name/"
+            tar -C build -czf "dist/$name.tar.gz" "$name"
+            # plain linux binaries for the container image
+            [ "$os" = linux ] && cp "build/$name/ferret" "dist/ferret-linux-$arch"
+          done
+          ls -la dist
+      - uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: spdx-json
+          output-file: dist/ferret-${{ needs.version.outputs.version }}.spdx.json
+          upload-artifact: false
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries
+          path: dist/*
+          if-no-files-found: error
+
+  image:
+    needs: [version, binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # cosign keyless signing
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: binaries
+          path: dist
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: tags
+        env:
+          P: ${{ needs.version.outputs.image }}
+          V: ${{ needs.version.outputs.version }}
+          M: ${{ needs.version.outputs.minor }}
+          PRE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          {
+            echo "list<<EOF"
+            echo "$P:$V"
+            if [ "$PRE" = false ]; then echo "$P:$M"; echo "$P:latest"; fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile.release
+          platforms: linux/amd64,linux/arm64
+          labels: |
+            org.opencontainers.image.title=Ferret
+            org.opencontainers.image.description=SSH bastion with SSO and a tamper-evident audit log
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+            org.opencontainers.image.licenses=Apache-2.0
+          provenance: false
+          push: true
+          tags: ${{ steps.tags.outputs.list }}
+      - uses: sigstore/cosign-installer@v3
+      - name: sign image
+        run: cosign sign --yes "${{ needs.version.outputs.image }}@${{ steps.build.outputs.digest }}"
+
+  github-release:
+    needs: [version, binaries, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write # cosign keyless signing
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: binaries
+          path: dist
+      - uses: sigstore/cosign-installer@v3
+      - name: checksums + signature
+        working-directory: dist
+        run: |
+          rm -f ferret-linux-amd64 ferret-linux-arm64   # only in the image; the archives carry them
+          sha256sum -- * > SHA256SUMS
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          cat SHA256SUMS
+      - name: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.version.outputs.version }}
+          IMG: ${{ needs.version.outputs.image }}
+          PRE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          prev=$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)
+          {
+            echo "Container image: \`$IMG:$V\` (linux/amd64, linux/arm64, signed with cosign)."
+            echo
+            echo "Verify the downloads:"
+            echo '```'
+            echo "cosign verify-blob --bundle SHA256SUMS.sigstore.json \\"
+            echo "  --certificate-identity-regexp '^https://github.com/${GITHUB_REPOSITORY}/' \\"
+            echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS"
+            echo "sha256sum -c SHA256SUMS --ignore-missing"
+            echo '```'
+          } > notes.md
+          flags=(--title "Ferret $V" --notes-file notes.md --generate-notes)
+          [ -n "$prev" ] && flags+=(--notes-start-tag "$prev")
+          [ "$PRE" = true ] && flags+=(--prerelease)
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${flags[@]}" dist/*
+          fi

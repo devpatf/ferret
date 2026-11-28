@@ -1,12 +1,12 @@
 package auth
 
 import (
-	"net"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"net/url"
 	"time"

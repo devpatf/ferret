@@ -216,6 +216,9 @@ func runVerify(cmd *cobra.Command, input string, f *verifyFlags) error {
 		if loc.SecretKey == "" {
 			loc.SecretKey = firstEnv("FERRET_S3_SECRET_KEY", "AWS_SECRET_ACCESS_KEY")
 		}
+		if !loc.Insecure && firstEnv("FERRET_S3_INSECURE") == "1" {
+			loc.Insecure = true
+		}
 		if loc.Endpoint == "" {
 			loc.Endpoint = "s3.amazonaws.com"
 		}

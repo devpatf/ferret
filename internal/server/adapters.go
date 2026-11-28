@@ -64,7 +64,9 @@ type recordingAdapter struct{ *recording.Store }
 
 var _ api.Recordings = recordingAdapter{}
 
-func (r recordingAdapter) Info(ctx context.Context, id string) (any, error) { return r.Store.Info(ctx, id) }
+func (r recordingAdapter) Info(ctx context.Context, id string) (any, error) {
+	return r.Store.Info(ctx, id)
+}
 
 func (r recordingAdapter) Verify(ctx context.Context, id string) (any, error) {
 	return r.Store.Verify(ctx, id)
