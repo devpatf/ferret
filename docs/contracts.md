@@ -332,6 +332,14 @@ that sends `managed_by: "file"` (body; for DELETE the query `?managed_by=file`);
 `409 conflict` (read-only in the UI). `{id}` in config paths also accepts the object's name. Updates accept
 PUT (full object) and PATCH (only the given fields). Every list endpoint uses the list envelope.
 
+Role details (implementation, see `docs/openapi.yaml`): `GET /settings`, `/ca`, `/audit/sinks` and
+`/dual-control` are open to admins and auditors (writes: admins; dual-control decisions: admins and
+auditors). `/sessions/{id}/live` follows the same rule as recordings (auditors; admins only with
+`security.admins_view_recordings`). `POST /requests/{id}/decide` is only for the policy's approvers (admins
+see all requests but decide only if they are approvers). `POST /users` accepts `source: "oidc:<provider>"` to
+pre-provision an SSO user. `PUT /audit/sinks?reason=` and PATCH `/settings` `_reason` are stored with
+dual-control proposals. `GET /readyz` → `{ready, db, audit_delivery}`.
+
 ### CLI login
 | GET | `/cli/login?port=&state=&code_challenge=&code_challenge_method=S256` | browser; redirects to `/login?return_to=…` if not logged in, else serves the SPA consent page |
 | POST | `/api/v1/cli/authorize` | session; `{port, state, code_challenge, code_challenge_method}` → `{redirect_url}` (`http://127.0.0.1:<port>/callback?code=&state=`, the SPA navigates there) |

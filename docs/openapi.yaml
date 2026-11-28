@@ -1,0 +1,2325 @@
+openapi: 3.1.0
+info:
+  title: Ferret API
+  version: "1"
+  summary: SSH bastion with SSO and a tamper-evident audit log
+  description: |
+    REST API of Ferret under `/api/v1` plus the browser endpoints for OIDC, CLI login, health and
+    metrics. The binding contract is `docs/contracts.md` §5; this document describes the
+    implementation in `internal/api`.
+
+    **Authentication.** Browser sessions use the cookie `ferret_session` (HttpOnly, Secure,
+    SameSite=Strict). Every state-changing request authenticated by cookie must send the header
+    `X-CSRF-Token` with the value of `csrf_token` from `GET /api/v1/me`. Cross-origin
+    state-changing requests (`Origin` ≠ public URL, `Sec-Fetch-Site: cross-site`) are rejected.
+    API tokens are sent as `Authorization: Bearer fer_…`; a token is limited by its scopes
+    (`x-ferret-scopes`) **and** its user's roles, and never satisfies re-auth (`x-ferret-reauth`).
+
+    **Roles.** `admin` = configuration, `auditor` = audit, integrity, recordings, sessions (read),
+    `user` = portal and profile. Approvers are named by policy `require_approval.approvers`.
+    Admins see recordings and live sessions only if setting `security.admins_view_recordings` is
+    on. `x-ferret-roles` lists the roles of which the caller needs at least one.
+
+    **Re-auth.** Operations marked `x-ferret-reauth: true` require an authentication of the
+    browser session within the last 10 minutes (`403 reauth_required` otherwise; see
+    `POST /api/v1/auth/reauth` or `/auth/oidc/{provider}/start?reauth=1`).
+
+    **MFA enrollment.** A local admin without second factor gets a restricted session
+    (`Me.mfa_enrollment_required`); it may only call `GET /api/v1/me`, `/api/v1/me/mfa/*` and
+    `POST /api/v1/auth/logout`, everything else returns `403 mfa_required`.
+
+    **File-managed objects.** Objects with `managed_by: file` (created by `ferret apply`) can only
+    be changed with a bearer token that sends `managed_by: "file"` (body, or query parameter
+    `managed_by=file` for DELETE); cookie sessions get `409 conflict`.
+
+    JSON is snake_case, times are RFC 3339 UTC, IDs are prefixed strings.
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+  - url: https://ferret.example.com
+
+security:
+  - session: []
+  - token: []
+
+tags:
+  - name: auth
+  - name: profile
+  - name: portal
+  - name: requests
+  - name: sessions
+  - name: audit
+  - name: config
+  - name: settings
+  - name: cli
+  - name: ops
+
+paths:
+  # ---------------------------------------------------------------- auth
+  /api/v1/system:
+    get:
+      tags: [auth]
+      summary: Public instance information
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/System" }
+  /api/v1/auth/login:
+    post:
+      tags: [auth]
+      summary: Local login (username + password)
+      description: Rate limited per IP, progressive lockout per user name. Unknown users and wrong passwords produce identical answers.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string, example: alice }
+                password: { type: string, format: password }
+      responses:
+        "200":
+          description: Logged in (sets `ferret_session`) or a second factor is required
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/Me"
+                  - $ref: "#/components/schemas/MFAChallenge"
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /api/v1/auth/mfa:
+    post:
+      tags: [auth]
+      summary: Complete a login with the second factor
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mfa_token]
+              properties:
+                mfa_token: { type: string }
+                totp: { type: string, example: "123456" }
+                webauthn: { $ref: "#/components/schemas/Assertion" }
+      responses:
+        "200": { description: Logged in, content: { application/json: { schema: { $ref: "#/components/schemas/Me" } } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /api/v1/auth/passkey/begin:
+    post:
+      tags: [auth]
+      summary: Begin a usernameless passkey login
+      security: []
+      requestBody:
+        content: { application/json: { schema: { type: object } } }
+      responses:
+        "200": { description: WebAuthn request options, content: { application/json: { schema: { $ref: "#/components/schemas/FlowOptions" } } } }
+        "429": { $ref: "#/components/responses/Error" }
+  /api/v1/auth/passkey/finish:
+    post:
+      tags: [auth]
+      summary: Finish a passkey login
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Assertion" } } }
+      responses:
+        "200": { description: Logged in, content: { application/json: { schema: { $ref: "#/components/schemas/Me" } } } }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/v1/auth/webauthn/begin:
+    post:
+      tags: [auth]
+      summary: Begin a WebAuthn assertion for the logged-in user (re-auth, approvals)
+      x-ferret-scopes: []
+      requestBody:
+        content: { application/json: { schema: { type: object } } }
+      responses:
+        "200": { description: Options, content: { application/json: { schema: { $ref: "#/components/schemas/FlowOptions" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/v1/auth/logout:
+    post:
+      tags: [auth]
+      summary: Log out (deletes the session)
+      x-ferret-scopes: []
+      responses:
+        "204": { description: Logged out }
+  /api/v1/auth/reauth:
+    post:
+      tags: [auth]
+      summary: Re-authenticate a local session
+      description: Password (+ TOTP if enrolled) or a passkey assertion alone. SSO users re-authenticate via `/auth/oidc/{provider}/start?reauth=1`.
+      x-ferret-scopes: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                password: { type: string, format: password }
+                totp: { type: string }
+                webauthn: { $ref: "#/components/schemas/Assertion" }
+      responses:
+        "200": { description: Re-authenticated, content: { application/json: { schema: { $ref: "#/components/schemas/Me" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/v1/setup/begin:
+    post:
+      tags: [auth]
+      summary: First-run setup, step 1 (only while no user exists)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, username]
+              properties:
+                token: { type: string, description: "One-time token from the server log (`<public_url>/setup?token=…`)" }
+                username: { type: string, example: alice }
+      responses:
+        "200":
+          description: Enrollment data for the mandatory second factor
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  setup_id: { type: string }
+                  totp: { $ref: "#/components/schemas/TOTPEnrollment" }
+                  webauthn: { $ref: "#/components/schemas/FlowOptions" }
+        "403": { $ref: "#/components/responses/Error" }
+  /api/v1/setup/finish:
+    post:
+      tags: [auth]
+      summary: First-run setup, step 2 – creates the first admin and logs in
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, setup_id, password]
+              properties:
+                token: { type: string }
+                setup_id: { type: string }
+                password: { type: string, format: password, minLength: 12 }
+                totp: { type: string, description: Code for the secret from step 1 }
+                webauthn: { $ref: "#/components/schemas/Assertion", description: "Registration answer ({flow_id, credential}) for the options of step 1" }
+      responses:
+        "200": { description: Admin created and logged in, content: { application/json: { schema: { $ref: "#/components/schemas/Me" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /auth/oidc/{provider}/start:
+    get:
+      tags: [auth]
+      summary: Start an OIDC login (Authorization Code + PKCE, state, nonce)
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/Provider"
+        - { name: return_to, in: query, schema: { type: string, example: /targets }, description: Same-origin path only; anything else becomes `/` }
+        - { name: reauth, in: query, schema: { type: string, enum: ["1"] }, description: "Re-authenticate the current session (prompt=login, max_age=0)" }
+      responses:
+        "302": { description: "Redirect to the IdP; sets the binding cookie `ferret_oidc` (SameSite=Lax). On error redirect to `/login?error=<code>`." }
+  /auth/oidc/{provider}/callback:
+    get:
+      tags: [auth]
+      summary: OIDC redirect URI
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/Provider"
+        - { name: code, in: query, schema: { type: string } }
+        - { name: state, in: query, schema: { type: string } }
+        - { name: error, in: query, schema: { type: string } }
+      responses:
+        "302":
+          description: |
+            Success: new session cookie, redirect to `return_to`. Failure: redirect to
+            `/login?error=sso_failed|sso_forbidden|reauth_not_fresh|sso_unavailable|rate_limited`.
+  /auth/oidc/{provider}/backchannel-logout:
+    post:
+      tags: [auth]
+      summary: OIDC Back-Channel Logout
+      security: []
+      parameters: [{ $ref: "#/components/parameters/Provider" }]
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [logout_token]
+              properties:
+                logout_token: { type: string, description: "Signed logout JWT (events claim, sid and/or sub, no nonce)" }
+      responses:
+        "200": { description: Sessions ended }
+        "400": { $ref: "#/components/responses/Error" }
+
+  # ---------------------------------------------------------------- profile
+  /api/v1/me:
+    get:
+      tags: [profile]
+      summary: Current principal
+      x-ferret-scopes: []
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Me" } } } }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/v1/me/keys:
+    get:
+      tags: [profile]
+      summary: My SSH public keys
+      x-ferret-scopes: [read, cli]
+      parameters: [{ $ref: "#/components/parameters/Cursor" }, { $ref: "#/components/parameters/Limit" }]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/SSHKeyList" } } } }
+    post:
+      tags: [profile]
+      summary: Add an SSH public key (ed25519, ecdsa, sk-*, RSA ≥ 3072)
+      x-ferret-scopes: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [public_key]
+              properties:
+                public_key: { type: string, example: "ssh-ed25519 AAAAC3Nza… bob@example" }
+                comment: { type: string }
+                expires_at: { type: string, format: date-time }
+                sso_freshness_days: { type: integer, minimum: 0, maximum: 365 }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/SSHKey" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/me/keys/{id}:
+    delete:
+      tags: [profile]
+      summary: Remove one of my SSH keys
+      x-ferret-scopes: []
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/me/mfa:
+    get:
+      tags: [profile]
+      summary: My second factors
+      x-ferret-scopes: []
+      responses:
+        "200":
+          description: OK (plain array)
+          content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/MFAFactor" } } } }
+  /api/v1/me/mfa/totp/begin:
+    post:
+      tags: [profile]
+      summary: Start a TOTP enrollment
+      x-ferret-scopes: []
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/TOTPEnrollment" } } } }
+  /api/v1/me/mfa/totp/finish:
+    post:
+      tags: [profile]
+      summary: Finish a TOTP enrollment
+      description: In an enrollment session the session is replaced (new cookie) and `Me` is returned.
+      x-ferret-scopes: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enroll_id, code]
+              properties:
+                enroll_id: { type: string }
+                code: { type: string, example: "123456" }
+                name: { type: string, example: Authenticator app }
+      responses:
+        "200":
+          description: Factor added (or `Me` after an enrollment session upgrade)
+          content:
+            application/json:
+              schema: { oneOf: [{ $ref: "#/components/schemas/MFAFactor" }, { $ref: "#/components/schemas/Me" }] }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/v1/me/mfa/webauthn/begin:
+    post:
+      tags: [profile]
+      summary: Start registering a passkey / security key
+      x-ferret-scopes: []
+      responses:
+        "200": { description: Creation options, content: { application/json: { schema: { $ref: "#/components/schemas/FlowOptions" } } } }
+  /api/v1/me/mfa/webauthn/finish:
+    post:
+      tags: [profile]
+      summary: Finish registering a passkey
+      x-ferret-scopes: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/Assertion"
+                - type: object
+                  properties:
+                    name: { type: string, example: laptop }
+      responses:
+        "200":
+          description: Factor added (or `Me` after an enrollment session upgrade)
+          content:
+            application/json:
+              schema: { oneOf: [{ $ref: "#/components/schemas/MFAFactor" }, { $ref: "#/components/schemas/Me" }] }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/v1/me/mfa/{id}:
+    delete:
+      tags: [profile]
+      summary: Remove a second factor (local admins keep at least one)
+      x-ferret-reauth: true
+      x-ferret-scopes: []
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "204": { description: Deleted }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/me/tokens:
+    get:
+      tags: [profile]
+      summary: My API tokens
+      x-ferret-scopes: []
+      parameters: [{ $ref: "#/components/parameters/Cursor" }, { $ref: "#/components/parameters/Limit" }]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/APITokenList" } } } }
+    post:
+      tags: [profile]
+      summary: Create an API token (secret shown once)
+      x-ferret-reauth: true
+      x-ferret-scopes: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, scopes]
+              properties:
+                name: { type: string, maxLength: 64, example: ci }
+                scopes: { type: array, items: { $ref: "#/components/schemas/Scope" } }
+                expires_in: { type: string, description: "Go duration or Nd, 1m…365d, default 90d", example: 720h }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { $ref: "#/components/schemas/APIToken" }
+                  secret: { type: string, example: fer_abcdefghijklmnop }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /api/v1/me/tokens/{id}:
+    delete:
+      tags: [profile]
+      summary: Revoke one of my tokens
+      x-ferret-scopes: []
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/me/ssh-config:
+    get:
+      tags: [profile]
+      summary: ssh_config snippet and known_hosts line
+      x-ferret-scopes: [read, cli]
+      responses:
+        "200":
+          description: Attachment `ferret-ssh-config`
+          content:
+            text/plain:
+              schema: { type: string }
+              example: |
+                # Ferret – add to ~/.ssh/config
+                Host *.ferret
+                    ProxyJump ferret.example.com:2222
+                    UserKnownHostsFile ~/.ssh/known_hosts.ferret
+
+  # ---------------------------------------------------------------- portal
+  /api/v1/my/targets:
+    get:
+      tags: [portal]
+      summary: Targets I can reach (allowed, needs approval or needs MFA)
+      x-ferret-scopes: [read, cli]
+      parameters: [{ $ref: "#/components/parameters/Cursor" }, { $ref: "#/components/parameters/Limit" }]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/MyTarget" } }
+                  next_cursor: { type: string }
+  /api/v1/my/requests:
+    get:
+      tags: [portal]
+      summary: My access requests
+      x-ferret-scopes: [read, cli]
+      parameters:
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/RequestStatus" } }
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/AccessRequestList" } } } }
+    post:
+      tags: [portal]
+      summary: Request just-in-time access
+      description: Only possible if an allow rule matches but requires approval that is missing.
+      x-ferret-scopes: [cli]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target, login, duration, reason]
+              properties:
+                target: { type: string, example: db01 }
+                login: { type: string, example: root }
+                duration: { type: string, example: 2h }
+                reason: { type: string, maxLength: 1000, example: incident 42 }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/AccessRequest" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/my/requests/{id}/cancel:
+    post:
+      tags: [portal]
+      summary: Cancel my pending request
+      x-ferret-scopes: [cli]
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200": { description: Canceled, content: { application/json: { schema: { $ref: "#/components/schemas/AccessRequest" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/approvals/{code}:
+    get:
+      tags: [portal]
+      summary: SSH browser confirmation details
+      description: Logged-in users only; approvals bound to another user (purpose `confirm`) answer 404.
+      x-ferret-scopes: []
+      parameters: [{ $ref: "#/components/parameters/Code" }]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/ApprovalView" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /api/v1/approvals/{code}/approve:
+    post:
+      tags: [portal]
+      summary: Confirm an SSH login
+      description: |
+        `confirm` approvals need a fresh passkey assertion (from `/api/v1/auth/webauthn/begin`) or
+        an SSO login ≤ 2 minutes old. With `security.require_same_ip` the browser address must
+        equal the SSH source address.
+      x-ferret-scopes: []
+      parameters: [{ $ref: "#/components/parameters/Code" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                webauthn: { $ref: "#/components/schemas/Assertion" }
+      responses:
+        "204": { description: Approved }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/approvals/{code}/deny:
+    post:
+      tags: [portal]
+      summary: '"This wasn''t me" – deny and alert admins and auditors'
+      x-ferret-scopes: []
+      parameters: [{ $ref: "#/components/parameters/Code" }]
+      responses:
+        "204": { description: Denied }
+        "404": { $ref: "#/components/responses/Error" }
+
+  # ---------------------------------------------------------------- requests, grants, tickets
+  /api/v1/requests:
+    get:
+      tags: [requests]
+      summary: Requests the caller may decide (admins see all)
+      x-ferret-scopes: [read, requests:decide]
+      parameters:
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/RequestStatus" } }
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/AccessRequestList" } } } }
+  /api/v1/requests/{id}/decide:
+    post:
+      tags: [requests]
+      summary: Approve or deny (approvers of the policy only, never the requester)
+      x-ferret-scopes: [requests:decide]
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [approved, denied] }
+                comment: { type: string }
+      responses:
+        "200": { description: Decided (status stays pending until `required` approvals), content: { application/json: { schema: { $ref: "#/components/schemas/AccessRequest" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/grants:
+    get:
+      tags: [requests]
+      summary: Active grants (own; admins/auditors may filter by user_id)
+      x-ferret-scopes: [read, cli]
+      parameters:
+        - { name: user_id, in: query, schema: { type: string } }
+        - { name: history, in: query, schema: { type: string, enum: ["1"] }, description: Include revoked/expired grants }
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Grant" } }
+                  next_cursor: { type: string }
+  /api/v1/grants/{id}/revoke:
+    post:
+      tags: [requests]
+      summary: Revoke a grant (admins, the owner, approvers); live sessions depending on it are terminated
+      x-ferret-scopes: [requests:decide, cli]
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string }
+      responses:
+        "204": { description: Revoked }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/tickets:
+    get:
+      tags: [requests]
+      summary: Tickets for external people
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [read]
+      parameters: [{ $ref: "#/components/parameters/Cursor" }, { $ref: "#/components/parameters/Limit" }]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Ticket" } }
+                  next_cursor: { type: string }
+    post:
+      tags: [requests]
+      summary: Create a ticket (secret shown once)
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [targets:write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target, login, label, valid_for]
+              properties:
+                target: { type: string, example: db01 }
+                login: { type: string, example: root }
+                label: { type: string, example: contractor carol }
+                valid_for: { type: string, example: 24h, description: "≤ 30d" }
+                uses: { type: integer, minimum: 1, maximum: 100, default: 1 }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ticket: { $ref: "#/components/schemas/Ticket" }
+                  secret: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/v1/tickets/{id}:
+    delete:
+      tags: [requests]
+      summary: Revoke a ticket
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [targets:write]
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/Error" }
+
+  # ---------------------------------------------------------------- sessions & recordings
+  /api/v1/sessions:
+    get:
+      tags: [sessions]
+      summary: Sessions (auditors/admins all, users their own)
+      x-ferret-scopes: [read, audit:read]
+      parameters:
+        - { name: active, in: query, schema: { type: boolean } }
+        - { name: user, in: query, schema: { type: string }, description: User name or id (ignored for plain users) }
+        - { name: target, in: query, schema: { type: string } }
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Session" } }
+                  next_cursor: { type: string }
+  /api/v1/sessions/{id}:
+    get:
+      tags: [sessions]
+      summary: Session detail
+      x-ferret-scopes: [read, audit:read]
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200":
+          description: OK (`recording` only for callers allowed to view recordings)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  session: { $ref: "#/components/schemas/Session" }
+                  recording: { $ref: "#/components/schemas/RecordingInfo" }
+                  live: { type: boolean }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/sessions/{id}/terminate:
+    post:
+      tags: [sessions]
+      summary: Terminate a live session (message is shown to the user)
+      x-ferret-roles: [admin]
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string }
+      responses:
+        "204": { description: Terminated }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/sessions/{id}/live:
+    get:
+      tags: [sessions]
+      summary: Watch a live session (WebSocket)
+      description: |
+        WebSocket upgrade; the `Origin` header must equal the public URL. Server → client binary
+        frames carry terminal output; the connection closes normally when the session ends.
+        Emits `session.watched`. Admins need `security.admins_view_recordings`.
+      x-ferret-roles: [auditor, admin]
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "101": { description: Switching protocols }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/sessions/{id}/recording:
+    get:
+      tags: [sessions]
+      summary: Recording as asciicast v2 (emits `recording.viewed`)
+      x-ferret-roles: [auditor, admin]
+      x-ferret-scopes: [read, audit:read]
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200": { description: OK, content: { application/x-asciicast: { schema: { type: string } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/sessions/{id}/recording/events:
+    get:
+      tags: [sessions]
+      summary: Side track of Ferret events
+      x-ferret-roles: [auditor, admin]
+      x-ferret-scopes: [read, audit:read]
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200": { description: OK, content: { application/x-ndjson: { schema: { type: string } } } }
+  /api/v1/sessions/{id}/recording/verify:
+    get:
+      tags: [sessions]
+      summary: Verify the recording's chunk chain
+      x-ferret-roles: [auditor, admin]
+      x-ferret-scopes: [read, audit:read]
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/RecordingVerifyResult" } } } }
+  /api/v1/recordings/search:
+    get:
+      tags: [sessions]
+      summary: Full-text search in recordings (audited)
+      x-ferret-roles: [auditor, admin]
+      x-ferret-scopes: [read, audit:read]
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string, maxLength: 200 } }
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/SearchHit" } }
+                  next_cursor: { type: string }
+  /api/v1/terminal:
+    get:
+      tags: [sessions]
+      summary: Web terminal (WebSocket, browser sessions only)
+      description: |
+        WebSocket upgrade; `Origin` must equal the public URL.
+        - client → server binary frames: terminal input
+        - client → server text: `{"type":"resize","cols":120,"rows":40}`
+        - server → client binary frames: terminal output
+        - server → client text: `{"type":"session","id":"s_…"}` once connected, `{"type":"exit","reason":"…"}` at the end
+      x-ferret-scopes: []
+      parameters:
+        - { name: target, in: query, required: true, schema: { type: string, example: db01 } }
+        - { name: login, in: query, required: true, schema: { type: string, example: root } }
+        - { name: cols, in: query, schema: { type: integer, default: 80 } }
+        - { name: rows, in: query, schema: { type: integer, default: 24 } }
+      responses:
+        "101": { description: Switching protocols }
+        "400": { $ref: "#/components/responses/Error" }
+
+  # ---------------------------------------------------------------- audit & integrity
+  /api/v1/audit/events:
+    get:
+      tags: [audit]
+      summary: Query the audit log
+      x-ferret-roles: [auditor]
+      x-ferret-scopes: [audit:read]
+      parameters:
+        - { name: type, in: query, schema: { type: string }, description: Comma separated or repeated }
+        - { name: actor, in: query, schema: { type: string } }
+        - { name: target, in: query, schema: { type: string } }
+        - { name: session, in: query, schema: { type: string } }
+        - { name: severity, in: query, schema: { $ref: "#/components/schemas/Severity" } }
+        - { name: outcome, in: query, schema: { type: string, enum: [success, failure, denied, pending] } }
+        - { name: from, in: query, schema: { type: string }, description: RFC 3339 or YYYY-MM-DD }
+        - { name: to, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string } }
+        - $ref: "#/components/parameters/Cursor"
+        - { name: limit, in: query, schema: { type: integer, maximum: 1000, default: 100 } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Event" } }
+                  next_cursor: { type: string }
+  /api/v1/audit/events/{seq}:
+    get:
+      tags: [audit]
+      summary: One event and the first checkpoint covering it
+      x-ferret-roles: [auditor]
+      x-ferret-scopes: [audit:read]
+      parameters:
+        - { name: seq, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  event: { $ref: "#/components/schemas/Event" }
+                  checkpoint: { $ref: "#/components/schemas/Checkpoint" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/audit/export:
+    post:
+      tags: [audit]
+      summary: Export a verifiable bundle (tar)
+      x-ferret-roles: [auditor]
+      x-ferret-reauth: true
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                from: { type: string, example: "2026-11-01" }
+                to: { type: string, example: "2026-11-30" }
+                include_recordings: { type: boolean }
+      responses:
+        "200": { description: Attachment, content: { application/x-tar: { schema: { type: string, format: binary } } } }
+        "403": { $ref: "#/components/responses/Error" }
+  /api/v1/integrity:
+    get:
+      tags: [audit]
+      summary: Integrity status (admins read-only)
+      x-ferret-roles: [auditor, admin]
+      x-ferret-scopes: [read, audit:read]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/IntegrityStatus" } } } }
+  /api/v1/integrity/verify:
+    post:
+      tags: [audit]
+      summary: Run a verification
+      x-ferret-roles: [auditor]
+      x-ferret-scopes: [audit:read]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                full: { type: boolean }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/VerifyResult" } } } }
+  /api/v1/integrity/checkpoints:
+    get:
+      tags: [audit]
+      summary: Signed checkpoints
+      x-ferret-roles: [auditor, admin]
+      x-ferret-scopes: [read, audit:read]
+      parameters: [{ $ref: "#/components/parameters/Cursor" }, { $ref: "#/components/parameters/Limit" }]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Checkpoint" } }
+                  next_cursor: { type: string }
+
+  # ---------------------------------------------------------------- configuration
+  /api/v1/targets:
+    get:
+      tags: [config]
+      summary: List targets
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [read]
+      parameters: [{ $ref: "#/components/parameters/Cursor" }, { $ref: "#/components/parameters/Limit" }]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Target" } }
+                  next_cursor: { type: string }
+    post:
+      tags: [config]
+      summary: Create a target
+      description: Host key pins can only be added through `/test` + `/pin` (or by `ferret apply` tokens).
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [targets:write]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Target" } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Target" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/targets/{id}:
+    parameters: [{ $ref: "#/components/parameters/IDOrName" }]
+    get:
+      tags: [config]
+      summary: Get a target
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [read]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Target" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      tags: [config]
+      summary: Update a target (fields not sent are kept; `secret` "" clears it)
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [targets:write]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Target" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Target" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [config]
+      summary: Partially update a target (same semantics as PUT)
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [targets:write]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Target" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Target" } } } }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [config]
+      summary: Delete a target
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [targets:write]
+      parameters: [{ $ref: "#/components/parameters/ManagedByQuery" }]
+      responses:
+        "204": { description: Deleted }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/targets/{id}/test:
+    post:
+      tags: [config]
+      summary: Connection test (host key, auth)
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [targets:write]
+      parameters: [{ $ref: "#/components/parameters/IDOrName" }]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/TargetTest" } } } }
+  /api/v1/targets/{id}/pin:
+    post:
+      tags: [config]
+      summary: Pin the host key from the last connection test (≤ 10 min old)
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [targets:write]
+      parameters: [{ $ref: "#/components/parameters/IDOrName" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fingerprint]
+              properties:
+                fingerprint: { type: string, example: "SHA256:…" }
+      responses:
+        "200": { description: Pinned, content: { application/json: { schema: { $ref: "#/components/schemas/Target" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/v1/users:
+    get:
+      tags: [config]
+      summary: List users
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [read]
+      parameters: [{ $ref: "#/components/parameters/Cursor" }, { $ref: "#/components/parameters/Limit" }]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/User" } }
+                  next_cursor: { type: string }
+    post:
+      tags: [config]
+      summary: Create a user (role `user` is bound automatically; max. two break-glass accounts)
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [users:write]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/UserInput" } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/users/{id}:
+    parameters: [{ $ref: "#/components/parameters/IDOrName" }]
+    get:
+      tags: [config]
+      summary: Get a user
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [read]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+    put:
+      tags: [config]
+      summary: Update a user
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [users:write]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/UserInput" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+    patch:
+      tags: [config]
+      summary: Update a user (same as PUT)
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [users:write]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/UserInput" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+    delete:
+      tags: [config]
+      summary: Delete a user (revokes certificates, ends sessions; not yourself, not the last admin)
+      x-ferret-roles: [admin]
+      x-ferret-reauth: true
+      responses:
+        "204": { description: Deleted }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/users/{id}/roles:
+    put:
+      tags: [config]
+      summary: Replace the roles bound directly to a user
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [users:write]
+      parameters: [{ $ref: "#/components/parameters/IDOrName" }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Roles" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Roles" } } } }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/users/{id}/disable:
+    post:
+      tags: [config]
+      summary: Disable a user (revokes certificates, kills SSH and web sessions)
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [users:write]
+      parameters: [{ $ref: "#/components/parameters/IDOrName" }]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/users/{id}/enable:
+    post:
+      tags: [config]
+      summary: Re-enable a user
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [users:write]
+      parameters: [{ $ref: "#/components/parameters/IDOrName" }]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+  /api/v1/groups:
+    get:
+      tags: [config]
+      summary: List groups
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [read]
+      parameters: [{ $ref: "#/components/parameters/Cursor" }, { $ref: "#/components/parameters/Limit" }]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Group" } }
+                  next_cursor: { type: string }
+    post:
+      tags: [config]
+      summary: Create a local group
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [users:write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, example: db-team }
+                managed_by: { $ref: "#/components/schemas/ManagedBy" }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Group" } } } }
+  /api/v1/groups/{id}:
+    parameters: [{ $ref: "#/components/parameters/IDOrName" }]
+    get:
+      tags: [config]
+      summary: Get a group
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [read]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Group" } } } }
+    put:
+      tags: [config]
+      summary: Rename a local group
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [users:write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                managed_by: { $ref: "#/components/schemas/ManagedBy" }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Group" } } } }
+        "409": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [config]
+      summary: Rename a local group (same as PUT)
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [users:write]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, properties: { name: { type: string }, managed_by: { $ref: "#/components/schemas/ManagedBy" } } } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Group" } } } }
+    delete:
+      tags: [config]
+      summary: Delete a group
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [users:write]
+      parameters: [{ $ref: "#/components/parameters/ManagedByQuery" }]
+      responses:
+        "204": { description: Deleted }
+  /api/v1/groups/{id}/members:
+    put:
+      tags: [config]
+      summary: Replace the members of a local group (IdP groups are synchronised on login → 409)
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [users:write]
+      parameters: [{ $ref: "#/components/parameters/IDOrName" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_ids]
+              properties:
+                user_ids: { type: array, items: { type: string } }
+                managed_by: { $ref: "#/components/schemas/ManagedBy" }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Group" } } } }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/groups/{id}/roles:
+    put:
+      tags: [config]
+      summary: Replace the roles bound to a group
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [users:write]
+      parameters: [{ $ref: "#/components/parameters/IDOrName" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/Roles"
+                - type: object
+                  properties:
+                    managed_by: { $ref: "#/components/schemas/ManagedBy" }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Roles" } } } }
+  /api/v1/identity-providers:
+    get:
+      tags: [config]
+      summary: Configured OIDC providers (read-only, from ferret.yaml; no secrets)
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [read]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/IdentityProvider" } }
+                  next_cursor: { type: string }
+  /api/v1/identity-providers/{id}/preview:
+    get:
+      tags: [config]
+      summary: Apply the claim mapping to a user's last login claims
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [read]
+      parameters:
+        - $ref: "#/components/parameters/ID"
+        - { name: user, in: query, required: true, schema: { type: string, example: alice } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  claims: { type: object, additionalProperties: true }
+                  mapping: { $ref: "#/components/schemas/ClaimMapping" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/policies:
+    get:
+      tags: [config]
+      summary: List policies
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [read]
+      parameters: [{ $ref: "#/components/parameters/Cursor" }, { $ref: "#/components/parameters/Limit" }]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Policy" } }
+                  next_cursor: { type: string }
+    post:
+      tags: [config]
+      summary: Create a policy (validated by policy.Validate)
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [policies:write]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Policy" } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Policy" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/policies/simulate:
+    post:
+      tags: [config]
+      summary: Policy simulator (decision with trace)
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [read, policies:write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user, target]
+              properties:
+                user: { type: string, example: alice }
+                target: { type: string, example: db01 }
+                login: { type: string, example: root, description: Default = first login the policies allow }
+                action: { $ref: "#/components/schemas/Action" }
+                forward_dest: { type: string, example: "localhost:5432" }
+                source_ip: { type: string, example: 203.0.113.9 }
+                at: { type: string, format: date-time }
+                acr: { type: string }
+                amr: { type: array, items: { type: string } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Decision" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/v1/policies/{id}:
+    parameters: [{ $ref: "#/components/parameters/IDOrName" }]
+    get:
+      tags: [config]
+      summary: Get a policy
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [read]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Policy" } } } }
+    put:
+      tags: [config]
+      summary: Replace a policy
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [policies:write]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Policy" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Policy" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [config]
+      summary: Merge fields into a policy
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [policies:write]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Policy" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Policy" } } } }
+    delete:
+      tags: [config]
+      summary: Delete a policy
+      x-ferret-roles: [admin]
+      x-ferret-scopes: [policies:write]
+      parameters: [{ $ref: "#/components/parameters/ManagedByQuery" }]
+      responses:
+        "204": { description: Deleted }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/ca:
+    get:
+      tags: [config]
+      summary: CA public keys and known_hosts line
+      x-ferret-roles: [auditor, admin]
+      x-ferret-scopes: [read, audit:read]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user_ca: { type: string }
+                  host_ca: { type: string }
+                  target_ca: { type: string }
+                  known_hosts_line: { type: string, example: "@cert-authority *.ferret ssh-ed25519 AAAA… ferret-host-ca" }
+  /api/v1/ca/rotate:
+    post:
+      tags: [config]
+      summary: Rotate a CA (auditors are notified)
+      x-ferret-roles: [admin]
+      x-ferret-reauth: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [which]
+              properties:
+                which: { type: string, enum: [user, host, target] }
+      responses:
+        "200": { description: New public keys (same shape as GET /api/v1/ca) }
+        "400": { $ref: "#/components/responses/Error" }
+
+  # ---------------------------------------------------------------- settings & dual control
+  /api/v1/settings:
+    get:
+      tags: [settings]
+      summary: All settings of contracts §6 (secrets as `secret_set` / `token_set`)
+      x-ferret-roles: [auditor, admin]
+      x-ferret-scopes: [read, audit:read]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Settings" } } } }
+    patch:
+      tags: [settings]
+      summary: Change settings
+      description: |
+        Unknown keys → 400. With `security.dual_control` on, weakening changes of gated keys
+        (dual control off, admins on recordings, shorter retention, removing/disabling/un-requiring
+        sinks) become proposals (202); other keys in the same request are applied.
+        Integrity-relevant changes always notify auditors.
+      x-ferret-roles: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/SettingsInput"
+                - type: object
+                  properties:
+                    _reason: { type: string, description: Shown on proposals }
+      responses:
+        "200": { description: Applied, content: { application/json: { schema: { $ref: "#/components/schemas/Settings" } } } }
+        "202": { $ref: "#/components/responses/Proposals" }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/v1/dual-control:
+    get:
+      tags: [settings]
+      summary: Four-eyes proposals
+      x-ferret-roles: [auditor, admin]
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [pending, approved, rejected, expired] } }
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Proposal" } }
+                  next_cursor: { type: string }
+  /api/v1/dual-control/{id}/approve:
+    post:
+      tags: [settings]
+      summary: Approve a proposal (not the proposer) – applies the change
+      x-ferret-roles: [auditor, admin]
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      requestBody: { $ref: "#/components/requestBodies/Comment" }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Proposal" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/dual-control/{id}/reject:
+    post:
+      tags: [settings]
+      summary: Reject a proposal (not the proposer)
+      x-ferret-roles: [auditor, admin]
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      requestBody: { $ref: "#/components/requestBodies/Comment" }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Proposal" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/audit/sinks:
+    get:
+      tags: [settings]
+      summary: Configured audit sinks (secrets redacted)
+      x-ferret-roles: [auditor, admin]
+      x-ferret-scopes: [read, audit:read]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/SinkConfig" } }
+                  next_cursor: { type: string }
+    put:
+      tags: [settings]
+      summary: Replace the sink configuration (gated, see PATCH /settings)
+      description: Option values echoed back as `<redacted…>` keep their stored value.
+      x-ferret-roles: [admin]
+      x-ferret-reauth: true
+      parameters:
+        - { name: reason, in: query, schema: { type: string } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/SinkConfig" } } } }
+      responses:
+        "200": { description: Applied (same as GET) }
+        "202": { $ref: "#/components/responses/Proposals" }
+        "400": { $ref: "#/components/responses/Error" }
+
+  # ---------------------------------------------------------------- CLI login
+  /cli/login:
+    get:
+      tags: [cli]
+      summary: Browser entry point of `ferret login`
+      security: []
+      parameters:
+        - { name: port, in: query, required: true, schema: { type: integer, minimum: 1024, maximum: 65535 } }
+        - { name: state, in: query, required: true, schema: { type: string, pattern: "^[A-Za-z0-9_-]{16,128}$" } }
+        - { name: code_challenge, in: query, required: true, schema: { type: string, pattern: "^[A-Za-z0-9_-]{43}$" } }
+        - { name: code_challenge_method, in: query, required: true, schema: { type: string, enum: [S256] } }
+      responses:
+        "200": { description: SPA consent page (logged in) }
+        "302": { description: "`/login?return_to=…` when not logged in" }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/v1/cli/authorize:
+    post:
+      tags: [cli]
+      summary: Consent – creates a one-time code (2 min) bound to the PKCE challenge
+      x-ferret-scopes: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [port, state, code_challenge, code_challenge_method]
+              properties:
+                port: { type: integer }
+                state: { type: string }
+                code_challenge: { type: string }
+                code_challenge_method: { type: string, enum: [S256] }
+      responses:
+        "200":
+          description: The SPA navigates to redirect_url
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  redirect_url: { type: string, example: "http://127.0.0.1:45000/callback?code=…&state=…" }
+  /api/v1/cli/exchange:
+    post:
+      tags: [cli]
+      summary: Exchange the code (+ PKCE verifier) for a user certificate and a `cli` token (8 h)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, code_verifier, public_key]
+              properties:
+                code: { type: string }
+                code_verifier: { type: string, minLength: 43, maxLength: 128 }
+                public_key: { type: string, description: authorized_keys format }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/CertExchange" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /api/v1/certs/user:
+    post:
+      tags: [cli]
+      summary: Renew the user certificate (bearer `cli` token only)
+      security: [{ token: [cli] }]
+      x-ferret-scopes: [cli]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [public_key]
+              properties:
+                public_key: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  certificate: { type: string }
+                  valid_before: { type: string, format: date-time }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  # ---------------------------------------------------------------- streams & ops
+  /api/v1/events:
+    get:
+      tags: [ops]
+      summary: Server-sent events (filtered by role)
+      description: |
+        `event:` names and visibility (data = the audit Event JSON):
+        - `session.started`, `session.ended` (also for `session.terminated`): staff, or own sessions
+        - `request.created`, `request.decided`: staff, the requester, approvers who may decide
+        - `integrity` (`audit.verify.result`, `audit.checkpoint`, `audit.sink.lag`, `seal.rotated`, `key.rotated`, `audit.retention.pruned`): auditors and admins
+        - `audit` (every event): auditors
+        A comment line `: ping` is sent every 25 s.
+      x-ferret-scopes: [read, cli]
+      responses:
+        "200": { description: Stream, content: { text/event-stream: { schema: { type: string } } } }
+  /healthz:
+    get:
+      tags: [ops]
+      summary: Liveness
+      security: []
+      responses:
+        "200": { description: "`ok`", content: { text/plain: { schema: { type: string } } } }
+  /readyz:
+    get:
+      tags: [ops]
+      summary: Readiness (database reachable; audit delivery state is informational)
+      security: []
+      responses:
+        "200":
+          description: Ready
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ready: { type: boolean }
+                  db: { type: boolean }
+                  audit_delivery: { type: boolean }
+        "503": { description: Not ready }
+  /metrics:
+    get:
+      tags: [ops]
+      summary: Prometheus metrics (404 here when `listen.metrics` configures a separate listener)
+      security: []
+      responses:
+        "200": { description: Prometheus text format, content: { text/plain: { schema: { type: string } } } }
+
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: ferret_session
+      description: Browser session. State-changing requests also need header `X-CSRF-Token` (from `GET /api/v1/me`).
+    token:
+      type: http
+      scheme: bearer
+      bearerFormat: "fer_<secret>"
+      description: |
+        API token. Scopes: `read`, `targets:write`, `policies:write`, `users:write`,
+        `audit:read`, `audit:export`, `requests:decide`, `cli` (`cli` implies `read`).
+
+  parameters:
+    ID: { name: id, in: path, required: true, schema: { type: string } }
+    IDOrName: { name: id, in: path, required: true, schema: { type: string }, description: ID or name }
+    Code: { name: code, in: path, required: true, schema: { type: string, example: K7QM-2XRD }, description: "Case-insensitive, dash optional" }
+    Provider: { name: provider, in: path, required: true, schema: { type: string, example: corp } }
+    Cursor: { name: cursor, in: query, schema: { type: string }, description: Opaque cursor from `next_cursor` }
+    Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+    ManagedByQuery: { name: managed_by, in: query, schema: { type: string, enum: [file] }, description: Required (with a token) to delete file-managed objects }
+
+  requestBodies:
+    Comment:
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              comment: { type: string }
+
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Proposals:
+      description: Pending dual control
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              proposal: { $ref: "#/components/schemas/Proposal" }
+              proposals: { type: array, items: { $ref: "#/components/schemas/Proposal" } }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [bad_request, unauthorized, forbidden, not_found, conflict, reauth_required, mfa_required, rate_limited, pending_dual_control, internal]
+            message: { type: string }
+    Scope:
+      type: string
+      enum: [read, targets:write, policies:write, users:write, audit:read, audit:export, requests:decide, cli]
+    Role:
+      type: string
+      description: Built-in roles are admin, auditor, user
+      examples: [admin, auditor, user]
+    Roles:
+      type: object
+      required: [roles]
+      properties:
+        roles: { type: array, items: { $ref: "#/components/schemas/Role" } }
+    ManagedBy: { type: string, enum: [ui, file] }
+    Duration: { type: string, description: "Go duration or Nd", example: 4h }
+    Severity: { type: string, enum: [info, notice, warning, high, critical] }
+    Action: { type: string, enum: [connect, shell, exec, sftp, local_forward, remote_forward, agent_forward, x11], default: shell }
+
+    System:
+      type: object
+      properties:
+        version: { type: string }
+        ssh_host: { type: string, example: "ferret.example.com:2222" }
+        jump_suffix: { type: string, example: .ferret }
+        public_url: { type: string, example: https://ferret.example.com }
+        providers: { type: array, items: { type: object, properties: { id: { type: string }, name: { type: string } } } }
+        local_login: { type: boolean }
+        passkey_login: { type: boolean }
+        setup_required: { type: boolean }
+    Me:
+      type: object
+      properties:
+        user: { $ref: "#/components/schemas/UserBase" }
+        groups: { type: array, items: { type: string } }
+        roles: { type: array, items: { $ref: "#/components/schemas/Role" } }
+        method: { type: string, enum: [password, passkey, oidc, api_token] }
+        auth_time: { type: string, format: date-time }
+        csrf_token: { type: string, description: Empty for token principals }
+        mfa:
+          type: object
+          properties:
+            totp: { type: boolean }
+            passkeys: { type: integer }
+        approver: { type: boolean }
+        mfa_enrollment_required: { type: boolean }
+    MFAChallenge:
+      type: object
+      properties:
+        mfa_required: { type: boolean, const: true }
+        mfa_token: { type: string }
+        methods: { type: array, items: { type: string, enum: [totp, webauthn] } }
+        webauthn: { $ref: "#/components/schemas/FlowOptions" }
+    FlowOptions:
+      type: object
+      properties:
+        public_key: { type: object, description: "PublicKeyCredentialRequestOptions / CreationOptions (base64url fields)", additionalProperties: true }
+        flow_id: { type: string }
+    Assertion:
+      type: object
+      required: [flow_id, credential]
+      properties:
+        flow_id: { type: string }
+        credential: { type: object, description: "PublicKeyCredential JSON (id, rawId, type, response{…}; base64url)", additionalProperties: true }
+    TOTPEnrollment:
+      type: object
+      properties:
+        secret: { type: string }
+        otpauth_url: { type: string }
+        enroll_id: { type: string }
+
+    UserBase:
+      type: object
+      properties:
+        id: { type: string, example: u_0193d2c47b1e7c2a9e553f0c2a1b9d10 }
+        name: { type: string, example: alice }
+        email: { type: string, example: alice@example.com }
+        display_name: { type: string }
+        status: { type: string, enum: [active, disabled] }
+        source: { type: string, examples: [local, "oidc:corp"] }
+        created_at: { type: string, format: date-time }
+        last_sso_at: { type: string, format: date-time }
+        break_glass: { type: boolean }
+    User:
+      allOf:
+        - $ref: "#/components/schemas/UserBase"
+        - type: object
+          properties:
+            roles: { type: array, items: { $ref: "#/components/schemas/Role" } }
+            groups: { type: array, items: { type: string } }
+    UserInput:
+      type: object
+      properties:
+        name: { type: string, example: bob }
+        email: { type: string }
+        display_name: { type: string }
+        password: { type: string, format: password, minLength: 12, writeOnly: true }
+        break_glass: { type: boolean }
+        source: { type: string, description: "create only: local (default) or oidc:<provider> to pre-provision an SSO user" }
+    Group:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string, example: db-team }
+        source: { type: string, enum: [local, idp] }
+        idp_ref: { type: string }
+        members: { type: array, items: { type: string }, description: User ids }
+        roles: { type: array, items: { $ref: "#/components/schemas/Role" } }
+        managed_by: { $ref: "#/components/schemas/ManagedBy" }
+    IdentityProvider:
+      type: object
+      properties:
+        id: { type: string, example: corp }
+        name: { type: string }
+        issuer: { type: string, example: https://idp.example.com }
+        client_id: { type: string }
+        scopes: { type: array, items: { type: string } }
+        groups_claim: { type: string, example: realm_access.roles }
+        username_claim: { type: string }
+        group_map: { type: object, additionalProperties: { type: string } }
+        role_map: { type: object, additionalProperties: { type: string } }
+        allowed_groups: { type: array, items: { type: string } }
+        auto_create: { type: boolean }
+    ClaimMapping:
+      type: object
+      properties:
+        username: { type: string }
+        email: { type: string }
+        display_name: { type: string }
+        idp_groups: { type: array, items: { type: string } }
+        groups: { type: array, items: { type: string } }
+        roles: { type: array, items: { type: string } }
+        allowed: { type: boolean }
+        denied_reason: { type: string }
+
+    Target:
+      type: object
+      required: [name, address]
+      properties:
+        id: { type: string, readOnly: true }
+        name: { type: string, example: db01 }
+        address: { type: string, example: 192.0.2.10 }
+        port: { type: integer, default: 22 }
+        tags: { type: object, additionalProperties: { type: string }, example: { env: prod } }
+        auth: { type: string, enum: [ferret-ca, key, password], default: ferret-ca }
+        secret: { type: string, writeOnly: true, description: "Private key (PEM/OpenSSH) or password for auth key/password" }
+        secret_set: { type: boolean, readOnly: true }
+        host_key_pins: { type: array, items: { type: string, example: "SHA256:…" } }
+        host_ca: { type: string }
+        description: { type: string }
+        enabled: { type: boolean, default: true }
+        managed_by: { $ref: "#/components/schemas/ManagedBy" }
+        created_at: { type: string, format: date-time, readOnly: true }
+        updated_at: { type: string, format: date-time, readOnly: true }
+    TargetTest:
+      type: object
+      properties:
+        reachable: { type: boolean }
+        error: { type: string }
+        host_key_type: { type: string }
+        fingerprint: { type: string }
+        randomart: { type: string }
+        pinned: { type: boolean }
+        mismatch: { type: boolean }
+        auth_ok: { type: boolean }
+        banner: { type: string }
+    MyTarget:
+      type: object
+      properties:
+        target:
+          type: object
+          properties:
+            id: { type: string }
+            name: { type: string }
+            description: { type: string }
+            tags: { type: object, additionalProperties: { type: string } }
+        logins: { type: array, items: { type: string } }
+        access: { type: string, enum: [allowed, approval, mfa] }
+        policy: { type: string }
+        ssh_command: { type: string, example: "ssh -p 2222 -l root@db01 ferret.example.com" }
+        jump_command: { type: string, example: "ssh root@db01.ferret" }
+        grant_until: { type: string, format: date-time }
+
+    Subjects:
+      type: object
+      properties:
+        users: { type: array, items: { type: string } }
+        groups: { type: array, items: { type: string } }
+        roles: { type: array, items: { type: string } }
+    Policy:
+      type: object
+      required: [name, effect, subjects, targets]
+      properties:
+        id: { type: string, readOnly: true }
+        name: { type: string, example: db-team-prod }
+        description: { type: string }
+        priority: { type: integer }
+        effect: { type: string, enum: [allow, deny] }
+        subjects: { $ref: "#/components/schemas/Subjects" }
+        targets:
+          type: object
+          properties:
+            names: { type: array, items: { type: string } }
+            tags: { type: object, additionalProperties: { type: string } }
+        logins: { type: array, items: { type: string }, example: [postgres, "$user"] }
+        permissions: { $ref: "#/components/schemas/Permissions" }
+        conditions:
+          type: object
+          properties:
+            time:
+              type: object
+              properties:
+                tz: { type: string, example: Europe/Berlin }
+                windows: { type: array, items: { type: string }, example: ["Mon-Fri 07:00-20:00"] }
+            source_cidrs: { type: array, items: { type: string }, example: [203.0.113.0/24] }
+            require_acr: { type: string, example: mfa }
+            require_confirm: { type: boolean }
+            require_approval:
+              type: object
+              properties:
+                approvers: { $ref: "#/components/schemas/Subjects" }
+                max_duration: { $ref: "#/components/schemas/Duration" }
+                count: { type: integer, minimum: 0, maximum: 5 }
+            require_audit_delivery: { type: boolean }
+            max_session: { $ref: "#/components/schemas/Duration" }
+            idle_timeout: { $ref: "#/components/schemas/Duration" }
+            disallow_browser_login: { type: boolean }
+        recording: { $ref: "#/components/schemas/RecordingSpec" }
+        enabled: { type: boolean, default: true }
+        managed_by: { $ref: "#/components/schemas/ManagedBy" }
+        created_at: { type: string, format: date-time, readOnly: true }
+        updated_at: { type: string, format: date-time, readOnly: true }
+    Permissions:
+      type: object
+      properties:
+        shell: { type: boolean }
+        exec: { type: boolean }
+        sftp: { type: boolean }
+        local_forward: { type: array, items: { type: string }, example: ["localhost:5432"] }
+        remote_forward: { type: boolean }
+        agent_forward: { type: boolean }
+    RecordingSpec:
+      type: object
+      properties:
+        mode: { type: string, enum: [full, metadata] }
+        capture_input: { type: boolean }
+        capture_exec_output: { type: integer, description: Bytes (input also accepts "1MiB") }
+    Decision:
+      type: object
+      properties:
+        allowed: { type: boolean }
+        policy: { type: string }
+        reasons: { type: array, items: { type: string } }
+        needs_approval:
+          type: object
+          properties:
+            approvers: { $ref: "#/components/schemas/Subjects" }
+            max_duration: { $ref: "#/components/schemas/Duration" }
+            count: { type: integer }
+        needs_mfa: { type: boolean }
+        require_confirm: { type: boolean }
+        require_audit_delivery: { type: boolean }
+        disallow_browser_login: { type: boolean }
+        permissions: { $ref: "#/components/schemas/Permissions" }
+        recording: { $ref: "#/components/schemas/RecordingSpec" }
+        max_session: { type: integer, description: Nanoseconds }
+        idle_timeout: { type: integer, description: Nanoseconds }
+        grant_id: { type: string }
+        trace: { type: array, items: { $ref: "#/components/schemas/TraceStep" } }
+    TraceStep:
+      type: object
+      properties:
+        policy: { type: string }
+        effect: { type: string }
+        matched: { type: boolean }
+        failed: { type: array, items: { type: string } }
+        note: { type: string }
+
+    RequestStatus: { type: string, enum: [pending, approved, denied, expired, revoked, canceled] }
+    Approval:
+      type: object
+      properties:
+        user_id: { type: string }
+        user_name: { type: string, example: bob }
+        decision: { type: string, enum: [approved, denied] }
+        comment: { type: string }
+        at: { type: string, format: date-time }
+    AccessRequest:
+      type: object
+      properties:
+        id: { type: string }
+        user_id: { type: string }
+        user_name: { type: string, example: alice }
+        target_id: { type: string }
+        target_name: { type: string, example: db01 }
+        login: { type: string, example: root }
+        reason: { type: string }
+        duration: { $ref: "#/components/schemas/Duration" }
+        policy: { type: string }
+        status: { $ref: "#/components/schemas/RequestStatus" }
+        approvals: { type: array, items: { $ref: "#/components/schemas/Approval" } }
+        required: { type: integer }
+        created_at: { type: string, format: date-time }
+        decided_at: { type: string, format: date-time }
+        grant_id: { type: string }
+    AccessRequestList:
+      type: object
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/AccessRequest" } }
+        next_cursor: { type: string }
+    Grant:
+      type: object
+      properties:
+        id: { type: string }
+        user_id: { type: string }
+        target_id: { type: string }
+        login: { type: string }
+        valid_from: { type: string, format: date-time }
+        valid_until: { type: string, format: date-time }
+        source: { type: string, enum: [request, ticket] }
+        request_id: { type: string }
+        revoked_at: { type: string, format: date-time }
+    Ticket:
+      type: object
+      properties:
+        id: { type: string }
+        target_id: { type: string }
+        login: { type: string }
+        label: { type: string, example: contractor carol }
+        valid_until: { type: string, format: date-time }
+        uses_left: { type: integer }
+        created_by: { type: string }
+        created_at: { type: string, format: date-time }
+    ApprovalView:
+      type: object
+      properties:
+        id: { type: string }
+        purpose: { type: string, enum: [login, confirm] }
+        code: { type: string, example: K7QM-2XRD }
+        status: { type: string, enum: [pending, approved, denied, expired, canceled] }
+        source_ip: { type: string, example: 203.0.113.9 }
+        client_version: { type: string, example: SSH-2.0-OpenSSH_10.2 }
+        target: { type: string, example: db01 }
+        login: { type: string, example: root }
+        key_fp: { type: string }
+        via: { type: string, enum: [direct, jump, web] }
+        expires_at: { type: string, format: date-time }
+        user: { type: object, properties: { name: { type: string } }, description: Bound user (confirm) }
+        same_ip: { type: boolean, description: Browser address equals SSH source address }
+
+    Session:
+      type: object
+      properties:
+        id: { type: string }
+        user_id: { type: string }
+        user_name: { type: string }
+        target_id: { type: string }
+        target_name: { type: string }
+        login: { type: string }
+        client_ip: { type: string }
+        client_version: { type: string }
+        via: { type: string, enum: [direct, jump, web] }
+        policy: { type: string }
+        started_at: { type: string, format: date-time }
+        ended_at: { type: string, format: date-time }
+        end_reason: { type: string }
+        recording_id: { type: string }
+        live: { type: boolean }
+    RecordingInfo:
+      type: object
+      description: recording.Info
+      additionalProperties: true
+    RecordingVerifyResult:
+      type: object
+      description: recording.VerifyResult
+      additionalProperties: true
+    SearchHit:
+      type: object
+      properties:
+        recording_id: { type: string }
+        session_id: { type: string }
+        offset: { type: number }
+        snippet: { type: string }
+
+    SSHKey:
+      type: object
+      properties:
+        id: { type: string }
+        user_id: { type: string }
+        fingerprint: { type: string, example: "SHA256:…" }
+        public_key: { type: string }
+        comment: { type: string }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        sso_freshness_days: { type: integer }
+        last_used_at: { type: string, format: date-time }
+    SSHKeyList:
+      type: object
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/SSHKey" } }
+        next_cursor: { type: string }
+    MFAFactor:
+      type: object
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [totp, webauthn] }
+        name: { type: string }
+        created_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time }
+    APIToken:
+      type: object
+      properties:
+        id: { type: string }
+        user_id: { type: string }
+        name: { type: string }
+        scopes: { type: array, items: { $ref: "#/components/schemas/Scope" } }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time }
+    APITokenList:
+      type: object
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/APIToken" } }
+        next_cursor: { type: string }
+    CertExchange:
+      type: object
+      properties:
+        certificate: { type: string, description: OpenSSH certificate (authorized_keys format) }
+        valid_before: { type: string, format: date-time }
+        token: { type: string, description: "`fer_…`, scope cli" }
+        token_expires_at: { type: string, format: date-time }
+        ssh_host: { type: string }
+        jump_suffix: { type: string }
+        known_hosts_line: { type: string }
+        user: { $ref: "#/components/schemas/UserBase" }
+
+    Proposal:
+      type: object
+      properties:
+        id: { type: string }
+        key: { type: string, example: security.admins_view_recordings }
+        change:
+          type: object
+          properties:
+            before: {}
+            after: {}
+        reason: { type: string }
+        proposer_id: { type: string }
+        proposer_name: { type: string }
+        status: { type: string, enum: [pending, approved, rejected, expired] }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        decided_by: { type: string }
+        decided_by_name: { type: string }
+        decided_at: { type: string, format: date-time }
+        comment: { type: string }
+    SinkConfig:
+      type: object
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [syslog, webhook, file, s3] }
+        name: { type: string }
+        required: { type: boolean }
+        enabled: { type: boolean }
+        options: { type: object, additionalProperties: true }
+    Settings:
+      type: object
+      description: Every key of contracts §6 with its current value or default.
+      properties:
+        security.sso_only: { type: boolean }
+        security.dual_control: { type: boolean }
+        security.admins_view_recordings: { type: boolean }
+        security.require_same_ip: { type: boolean }
+        security.browser_login: { type: boolean }
+        retention.recordings_days: { type: integer }
+        retention.audit_days: { type: integer }
+        audit.sinks: { type: array, items: { $ref: "#/components/schemas/SinkConfig" } }
+        audit.tsa_url: { type: string }
+        notify.webhooks:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              url: { type: string }
+              events: { type: array, items: { type: string } }
+              secret_set: { type: boolean }
+        notify.ntfy:
+          type: ["object", "null"]
+          properties:
+            url: { type: string }
+            topic: { type: string }
+            token_set: { type: boolean }
+        ssh.banner: { type: string }
+    SettingsInput:
+      type: object
+      description: Any subset of the keys; unknown keys are rejected.
+      properties:
+        security.sso_only: { type: boolean }
+        security.dual_control: { type: boolean }
+        security.admins_view_recordings: { type: boolean }
+        security.require_same_ip: { type: boolean }
+        security.browser_login: { type: boolean }
+        retention.recordings_days: { type: integer, minimum: 1, maximum: 36500 }
+        retention.audit_days: { type: integer, minimum: 1, maximum: 36500 }
+        audit.sinks: { type: array, items: { $ref: "#/components/schemas/SinkConfig" } }
+        audit.tsa_url: { type: string }
+        notify.webhooks:
+          type: array
+          items:
+            type: object
+            required: [url]
+            properties:
+              id: { type: string, description: Keep to retain the stored secret }
+              url: { type: string, example: https://hooks.example.com/ferret }
+              secret: { type: string, writeOnly: true, description: "Omit to keep, empty to clear" }
+              events: { type: array, items: { type: string }, example: ["request.*", dualcontrol] }
+        notify.ntfy:
+          type: ["object", "null"]
+          properties:
+            url: { type: string }
+            topic: { type: string }
+            token: { type: string, writeOnly: true }
+        ssh.banner: { type: string, maxLength: 4096 }
+
+    Event:
+      type: object
+      description: Audit event (internal/audit/event.go)
+      properties:
+        seq: { type: integer }
+        id: { type: string, description: UUIDv7 }
+        ts: { type: string, format: date-time }
+        type: { type: string, example: session.started }
+        severity: { $ref: "#/components/schemas/Severity" }
+        actor:
+          type: object
+          properties:
+            kind: { type: string, enum: [user, system, anonymous, ticket, token] }
+            id: { type: string }
+            name: { type: string }
+            ip: { type: string }
+            auth: { type: string }
+            acr: { type: string }
+        subject:
+          type: object
+          properties:
+            kind: { type: string }
+            id: { type: string }
+            name: { type: string }
+            login: { type: string }
+        session: { type: string }
+        outcome: { type: string, enum: [success, failure, denied, pending] }
+        data: { type: object, additionalProperties: true }
+        epoch: { type: integer }
+        prev: { type: string }
+        hash: { type: string }
+        seal: { type: string }
+    Checkpoint:
+      type: object
+      properties:
+        seq: { type: integer }
+        hash: { type: string }
+        ts: { type: string, format: date-time }
+        epoch: { type: integer }
+        key_id: { type: string }
+        signature: { type: string }
+        tsa:
+          type: object
+          properties:
+            url: { type: string }
+            time: { type: string, format: date-time }
+            token: { type: string, description: base64 DER }
+        delivered: { type: object, additionalProperties: { type: boolean } }
+    VerifyResult:
+      type: object
+      properties:
+        ok: { type: boolean }
+        full: { type: boolean }
+        from: { type: integer }
+        to: { type: integer }
+        checked: { type: integer }
+        at: { type: string, format: date-time }
+        took_ns: { type: integer }
+        error: { type: string }
+        broken_at: { type: integer }
+    IntegrityStatus:
+      type: object
+      properties:
+        head:
+          type: object
+          properties:
+            seq: { type: integer }
+            hash: { type: string }
+            ts: { type: string, format: date-time }
+        last_checkpoint: { $ref: "#/components/schemas/Checkpoint" }
+        seal_epoch: { type: integer }
+        next_epoch_at: { type: string, format: date-time }
+        seal_fingerprint: { type: string }
+        signing_key: { type: string }
+        last_verify: { $ref: "#/components/schemas/VerifyResult" }
+        sinks: { type: array, items: { type: object, additionalProperties: true } }
+        delivery_healthy: { type: boolean }
+        broken: { type: boolean }
+        events_total: { type: integer }
+        oldest_seq: { type: integer }

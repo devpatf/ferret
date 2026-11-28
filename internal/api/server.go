@@ -205,7 +205,7 @@ func (s *Server) routes() http.Handler {
 		g := func(a access) chi.Router { return r.With(s.guard(a)) }
 
 		g(enroll).Post("/auth/logout", s.logout)
-		g(enroll).Get("/me", s.me)
+		g(access{enroll: true, scopes: []string{"read", "cli"}}).Get("/me", s.me)
 		g(enroll).Get("/me/mfa", s.listMFA)
 		g(enroll).Post("/me/mfa/totp/begin", s.totpBegin)
 		g(enroll).Post("/me/mfa/totp/finish", s.totpFinish)
