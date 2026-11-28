@@ -104,6 +104,12 @@ earlier epoch than its seal was sealed with a later key: finding `epoch_ahead`).
 non-decreasing `ts` and `epoch` this means a history rewrite by someone who stole `K_e` at time T must move
 all rewritten events to timestamps ≥ T, which contradicts TSA timestamps (§5.4) and external copies.
 
+`epochAt` depends on `start` and `epoch_seconds`. A verifier therefore takes them **only from the
+verification key** (`fsk1:` carries both; a bare `K_0` is not accepted) and reports any difference to the
+schedule recorded in the input (`meta`/bundle `seal`, and the `seal.rotated` setup event) as
+`seal_key_mismatch`: whoever stole `K_e` could otherwise shift the schedule in the unprotected metadata so
+that resealed events appear to belong to later epochs.
+
 ### 4.3 Seal
 
 ```
@@ -282,7 +288,7 @@ the `key.rotated` event).
 
 ## 8. Verification
 
-Inputs: an `audit.db` or a bundle, optionally `K_0`, pinned keys, TSA roots and external checkpoints.
+Inputs: an `audit.db` or a bundle, optionally the verification key (`fsk1:…`), pinned keys, TSA roots and external checkpoints.
 
 1. Keys (§5.1): key id matches the public key, statement matches the record, endorsement valid.
 2. Checkpoints: payload well-formed and consistent, signature valid with a trusted known key, TSA token

@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -174,5 +175,44 @@ func TestRetentionRecordChecked(t *testing.T) {
 	rep, _ = VerifyDB(ctx, e.dbPath(), VerifyOptions{SealKey: vk})
 	if rep.OK || !hasFinding(rep, FindRetentionUnrecorded) {
 		t.Fatalf("deletion beyond the retention record accepted: %v", errorCodes(rep))
+	}
+}
+
+// TestSealKeyPlanPinned is the regression test for M5: a bare K_0 is refused, and an epoch
+// schedule in audit.db (or a bundle) that differs from the verification key's is an error, so
+// whoever stole K_e cannot shift the schedule to make resealed events look older.
+func TestSealKeyPlanPinned(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	l := e.open()
+	vks, _ := l.SealSetup()
+	emitN(t, l, 3)
+	l.Close()
+	key, err := ParseVerificationKey(vks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseVerificationKey(hexOf(key.K0)); err == nil {
+		t.Fatal("bare K_0 accepted")
+	}
+	if _, err := VerifyDB(ctx, e.dbPath(), VerifyOptions{SealKey: &VerificationKey{K0: key.K0}}); err == nil {
+		t.Fatal("seal key without schedule accepted")
+	}
+	if rep, _ := VerifyDB(ctx, e.dbPath(), VerifyOptions{SealKey: key}); !rep.OK {
+		t.Fatalf("untampered: %v", errorCodes(rep))
+	}
+	// shift the recorded schedule (meta is not part of the chain)
+	raw := openRaw(t, e.dbPath())
+	raw.exec(`UPDATE meta SET value=? WHERE key='seal_start'`, fmt.Sprint(key.Start.Unix()-86400))
+	raw.db.Close()
+	rep, _ := VerifyDB(ctx, e.dbPath(), VerifyOptions{SealKey: key})
+	if rep.OK || !hasFinding(rep, FindSealKeyMismatch) {
+		t.Fatalf("shifted schedule accepted: %v", errorCodes(rep))
+	}
+	// meta and key agree, but the sealed setup event records the real schedule
+	shifted := &VerificationKey{K0: key.K0, Start: key.Start.Add(-24 * time.Hour), Length: key.Length}
+	rep, _ = VerifyDB(ctx, e.dbPath(), VerifyOptions{SealKey: shifted})
+	if rep.OK || !hasFinding(rep, FindSealKeyMismatch) {
+		t.Fatalf("schedule differing from the setup event accepted: %v", errorCodes(rep))
 	}
 }

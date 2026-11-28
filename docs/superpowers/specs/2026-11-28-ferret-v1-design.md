@@ -340,6 +340,9 @@ Die Idee stammt von `systemd-journald` FSS, umgesetzt mit einer einfachen Schlü
   QR-Code. Er gehört offline in einen Passwortmanager oder auf Papier. Ferret behält ihn nicht.
 - Pro Epoche (Standard 15 Minuten) gilt `K_{e+1} = HKDF-SHA-256(K_e, info="ferret/seal/evolve")`. Beim Wechsel
   überschreibt Ferret `K_e` in `seal.key` und synchronisiert mit `fsync`. Danach existiert nur noch der aktuelle Schlüssel.
+- Der Verification Key `fsk1:<K_0>:<start>:<Epochenlänge>` enthält auch den Epochenplan. Die Prüfung nimmt den Plan nur
+  aus ihm (ein bloßer `K_0` wird abgelehnt) und meldet jede Abweichung zu den Angaben in `audit.db` oder im Bundle.
+  Sonst könnte jemand mit gestohlenem `K_e` den Plan dort verschieben und die `epoch_ahead`-Prüfung aushebeln.
 - Wer aus `K_0` vorwärts ableitet, kann jedes Siegel prüfen. Wer `K_e` stiehlt, kann Siegel **ab** Epoche `e`
   fälschen, aber nicht davor, denn HKDF lässt sich nicht umkehren.
 - Ohne `K_0` bleibt die Prüfung der Hash-Kette und der signierten Checkpoints möglich, die Siegelprüfung entfällt.
@@ -410,7 +413,7 @@ Die Idee stammt von `systemd-journald` FSS, umgesetzt mit einer einfachen Schlü
 - **Export:** `ferret audit export --from 2026-11-01 --to 2026-11-30 -o nov.ferret-audit` erzeugt ein Bundle (tar):
   Ereignisse (JSONL), Checkpoints, TSA-Antworten, öffentliche Signing-Keys, Manifeste der Aufzeichnungen und optional die
   Aufzeichnungen selbst.
-- **Offline-Prüfung:** `ferret audit verify nov.ferret-audit [--seal-key K_0] [--against s3://bucket/prefix]` prüft
+- **Offline-Prüfung:** `ferret audit verify nov.ferret-audit [--seal-key fsk1:…] [--against s3://bucket/prefix]` prüft
   Kette, Signaturen, Zeitstempel und Siegel. Mit `--against` vergleicht es zusätzlich mit den WORM-Checkpoints und
   erkennt so Tail-Truncation. Die Prüfung braucht keinen laufenden Server. Das Format wird in
   `docs/audit-format.md` versioniert dokumentiert, damit Dritte eigene Prüfer schreiben können.

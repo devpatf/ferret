@@ -111,8 +111,14 @@ func TestAuditExportVerify(t *testing.T) {
 		t.Fatalf("verify db: %v\n%s", err, out)
 	}
 	// wrong seal key
-	if out, err := run(t, "audit", "verify", bundle, "--seal-key", strings.Repeat("ab", 32)); err == nil || !strings.Contains(out, "seal_key_mismatch") {
+	parts := strings.Split(sealKey, ":")
+	wrong := strings.Join([]string{parts[0], strings.Repeat("ab", 32), parts[2], parts[3]}, ":")
+	if out, err := run(t, "audit", "verify", bundle, "--seal-key", wrong); err == nil || !strings.Contains(out, "seal_key_mismatch") {
 		t.Fatalf("wrong seal key: %v\n%s", err, out)
+	}
+	// a bare K_0 is refused (the epoch schedule must come from the key)
+	if out, err := run(t, "audit", "verify", bundle, "--seal-key", parts[1]); err == nil || !strings.Contains(err.Error(), "bare K_0") {
+		t.Fatalf("bare K_0: %v\n%s", err, out)
 	}
 	// tampered recording chunk inside the data dir → new export fails verification
 	chunks, _ := filepath.Glob(filepath.Join(dataDir, "recordings", "*", "*", recID, "cast-*.zst"))

@@ -151,7 +151,7 @@ FERRET_SEAL_KEY or --seal-key-file to keep it out of the shell history.`,
 		RunE: func(cmd *cobra.Command, args []string) error { return runVerify(cmd, args[0], &f) },
 	}
 	fl := c.Flags()
-	fl.StringVar(&f.sealKey, "seal-key", "", "verification key (fsk1:… or 64 hex K_0)")
+	fl.StringVar(&f.sealKey, "seal-key", "", "verification key fsk1:… as shown at setup")
 	fl.StringVar(&f.sealKeyFile, "seal-key-file", "", "file containing the verification key")
 	fl.StringSliceVar(&f.trustKeys, "trust-key", nil, "pin an audit signing public key (base64); successors endorsed by it are trusted")
 	fl.StringVar(&f.tsaRoots, "tsa-roots", "", "PEM file with trusted TSA root certificates")

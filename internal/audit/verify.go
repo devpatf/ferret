@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"sort"
@@ -353,23 +354,28 @@ func verifyChain(ctx context.Context, src chainSource, opts VerifyOptions) (*Rep
 	}
 	if sk := opts.SealKey; sk != nil {
 		rep.SealChecked = true
-		if meta.SealFingerprint != "" && !hexEqual(SealFingerprint(sk.K0), meta.SealFingerprint) {
-			rep.add(FindingError, FindSealKeyMismatch, 0, "the given seal key does not match this audit log (fingerprint %s, expected %s)",
+		if sk.Length <= 0 {
+			return nil, errors.New("audit: the seal key carries no epoch schedule (use the full fsk1: verification key)")
+		}
+		if !hexEqual(SealFingerprint(sk.K0), meta.SealFingerprint) {
+			rep.add(FindingError, FindSealKeyMismatch, 0, "the given seal key does not match this audit log (fingerprint %s, expected %q)",
 				SealFingerprint(sk.K0), meta.SealFingerprint)
 			rep.SealChecked = false
 		} else {
 			deriver = newSealDeriver(sk.K0)
 		}
-		if sk.Length > 0 {
-			if schedLen > 0 && (!sk.Start.Equal(schedStart) || sk.Length != schedLen) {
-				rep.add(FindingError, FindSealKeyMismatch, 0, "epoch schedule of the seal key differs from the one recorded in the audit log")
-			}
-			schedStart, schedLen = sk.Start, sk.Length
-		} else if schedLen > 0 {
-			rep.Notes = append(rep.Notes, "epoch schedule taken from the input; use the full fsk1: verification key to pin it")
+		// The schedule always comes from the offline key; any difference to the input is an error
+		// (someone who stole K_e could otherwise shift it to defeat the epoch_ahead check).
+		switch {
+		case schedLen <= 0:
+			rep.add(FindingError, FindSealKeyMismatch, 0, "the input records no epoch schedule (seal start and epoch length missing)")
+		case !sk.Start.Equal(schedStart) || sk.Length != schedLen:
+			rep.add(FindingError, FindSealKeyMismatch, 0, "the epoch schedule recorded in the input (start %d, %d s) differs from the verification key's (start %d, %d s)",
+				schedStart.Unix(), int64(schedLen/time.Second), sk.Start.Unix(), int64(sk.Length/time.Second))
 		}
+		schedStart, schedLen = sk.Start, sk.Length
 	} else {
-		rep.Notes = append(rep.Notes, "seals not verified (no --seal-key given)")
+		rep.Notes = append(rep.Notes, "seals not verified (no --seal-key given); the epoch schedule is taken from the input")
 	}
 
 	after := int64(0)
@@ -618,6 +624,16 @@ func verifyChain(ctx context.Context, src chainSource, opts VerifyOptions) (*Rep
 				rep.add(FindingError, FindCheckpointMismatch, ev.Seq, "announced checkpoint %d differs from the stored one", int64(cs))
 			}
 			delete(cpSigs, int64(cs))
+		case TSealRotated:
+			// The setup event records the schedule inside the sealed chain.
+			if r, _ := ev.Data["reason"].(string); r == "setup" && opts.SealKey != nil {
+				st, _ := ev.Data["start"].(string)
+				t0, err := time.Parse(time.RFC3339, st)
+				if err != nil || !t0.Equal(opts.SealKey.Start) || int64(numField(ev.Data["epoch_seconds"])) != int64(opts.SealKey.Length/time.Second) {
+					rep.add(FindingError, FindSealKeyMismatch, ev.Seq, "the seal setup event records an epoch schedule (start %s, %v s) that differs from the verification key's",
+						st, ev.Data["epoch_seconds"])
+				}
+			}
 		case TAuditPruned:
 			if need != nil && !need.done && int64(numField(ev.Data["to_seq"])) == need.seq {
 				need.done = true

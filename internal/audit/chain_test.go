@@ -250,7 +250,7 @@ func TestSealEvolutionAndDowntime(t *testing.T) {
 	}
 	// wrong seal key is reported as such
 	other := make([]byte, 32)
-	rep, _ = VerifyDB(ctx, e.dbPath(), VerifyOptions{SealKey: &VerificationKey{K0: other}})
+	rep, _ = VerifyDB(ctx, e.dbPath(), VerifyOptions{SealKey: &VerificationKey{K0: other, Start: key.Start, Length: key.Length}})
 	if !hasFinding(rep, FindSealKeyMismatch) {
 		t.Fatalf("wrong key: %v", errorCodes(rep))
 	}
