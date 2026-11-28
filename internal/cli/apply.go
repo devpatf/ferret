@@ -604,7 +604,7 @@ func executePlan(ctx context.Context, c *apiClient, p *plan, out io.Writer) erro
 				err = c.do(ctx, http.MethodPut, path+"/"+url.PathEscape(it.ID), withManaged(it.Body), nil)
 			}
 		case opDelete:
-			err = c.do(ctx, http.MethodDelete, path+"/"+url.PathEscape(it.ID), nil, nil)
+			err = c.do(ctx, http.MethodDelete, path+"/"+url.PathEscape(it.ID)+"?managed_by=file", nil, nil)
 		}
 		if err != nil {
 			return fmt.Errorf("%s %s %s: %w", it.Op, it.Kind, it.Name, err)
