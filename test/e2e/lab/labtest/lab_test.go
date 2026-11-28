@@ -637,7 +637,7 @@ func oidcFlows(t *testing.T, e env, adm *apiClient, k *sshKit) {
 		if view.Target != "edge01" || view.Login != "deploy" {
 			t.Errorf("approval view: %+v", view)
 		}
-		alice.do("POST", "/api/v1/approvals/"+code+"/approve", map[string]any{}, nil)
+		approveFresh(t, alice, e, code)
 	})
 	if got := runRemote(t, cl, "id -un"); got != "deploy" {
 		t.Fatalf("browser login ran as %q", got)
@@ -664,7 +664,7 @@ func oidcFlows(t *testing.T, e env, adm *apiClient, k *sshKit) {
 	}
 	adm.do("POST", "/api/v1/requests/"+req.ID+"/decide", map[string]any{"decision": "approved", "comment": "ok"}, nil)
 	cl = browserLogin(t, e, "postgres@edge01", func(code string) {
-		alice.do("POST", "/api/v1/approvals/"+code+"/approve", map[string]any{}, nil)
+		approveFresh(t, alice, e, code)
 	})
 	if got := runRemote(t, cl, "id -un"); got != "postgres" {
 		t.Fatalf("jit login ran as %q", got)
@@ -795,3 +795,15 @@ func (s *syncBuffer) Write(p []byte) (int, error) {
 	return s.b.Write(p)
 }
 func (s *syncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+// approveFresh approves an SSH login; a stale session must re-authenticate first (spec §4.2).
+func approveFresh(t *testing.T, alice *apiClient, e env, code string) {
+	r := alice.raw("POST", "/api/v1/approvals/"+code+"/approve", map[string]any{})
+	if r.Code == 403 && r.errCode() == "reauth_required" {
+		alice.oidcReauth("dex", "local", "alice@example.com", e.secret(t, "alice_password"))
+		r = alice.raw("POST", "/api/v1/approvals/"+code+"/approve", map[string]any{})
+	}
+	if r.Code/100 != 2 {
+		t.Errorf("approve %s: %d %s", code, r.Code, truncate(string(r.Body), 300))
+	}
+}

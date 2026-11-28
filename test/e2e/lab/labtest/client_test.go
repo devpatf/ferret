@@ -134,6 +134,17 @@ func eventually(t *testing.T, d time.Duration, what string, f func() bool) {
 // connector (connector = "local" | "mock").
 func (c *apiClient) oidcLogin(provider, connector, user, password string) {
 	c.t.Helper()
+	c.oidcFlow("?return_to=/targets", provider, connector, user, password)
+}
+
+// oidcReauth runs the explicit re-authentication round trip (prompt=login).
+func (c *apiClient) oidcReauth(provider, connector, user, password string) {
+	c.t.Helper()
+	c.oidcFlow("?reauth=1&return_to=/targets", provider, connector, user, password)
+}
+
+func (c *apiClient) oidcFlow(query, provider, connector, user, password string) {
+	c.t.Helper()
 	noRedirect := *c.hc
 	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	get := func(u string) *http.Response {
@@ -145,7 +156,7 @@ func (c *apiClient) oidcLogin(provider, connector, user, password string) {
 		res.Body.Close()
 		return res
 	}
-	res := get(c.base + "/auth/oidc/" + provider + "/start?return_to=/targets")
+	res := get(c.base + "/auth/oidc/" + provider + "/start" + query)
 	loc := res.Header.Get("Location")
 	if res.StatusCode != http.StatusFound || loc == "" {
 		c.t.Fatalf("oidc start: %d", res.StatusCode)

@@ -420,6 +420,9 @@ func (o *OIDC) Callback(ctx context.Context, providerID, state, code, idpError, 
 			authTime = o.s.now().UTC()
 		}
 		flags = []string{FlagIdPAuthTime}
+	} else if st.reauth && p.cfg.AssumeFreshReauth {
+		// explicitly configured: the IdP prompts on prompt=login but does not send auth_time
+		flags = []string{FlagIdPAuthTime}
 	}
 	if st.reauth {
 		if u.ID != st.reauthUser {

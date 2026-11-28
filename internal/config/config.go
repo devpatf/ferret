@@ -56,6 +56,11 @@ type OIDCProvider struct {
 	RoleMap          map[string]string `yaml:"role_map"`       // IdP group → Ferret role
 	AllowedGroups    []string          `yaml:"allowed_groups"` // if set, login requires membership
 	AutoCreate       *bool             `yaml:"auto_create"`    // JIT provisioning, default true
+	// AssumeFreshReauth treats an explicit re-authentication round trip (prompt=login, max_age=0)
+	// as fresh even if the IdP does not return an auth_time claim (e.g. Dex). Only enable it for
+	// IdPs that really prompt for credentials on prompt=login; otherwise a browser confirmation
+	// can be completed with a silent SSO redirect.
+	AssumeFreshReauth bool `yaml:"assume_fresh_reauth"`
 }
 
 type Log struct {

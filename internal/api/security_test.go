@@ -875,3 +875,25 @@ func TestSecHTTPTimeouts(t *testing.T) {
 		t.Fatalf("SSE stream cut by the server timeouts (last data after %s)", at)
 	}
 }
+
+// assume_fresh_reauth: for IdPs without auth_time (e.g. Dex) an explicit re-auth round trip counts
+// as fresh only when configured; a normal login without auth_time never does.
+func TestOIDCAssumeFreshReauth(t *testing.T) {
+	idp := authtest.NewIdP()
+	defer idp.Server.Close()
+	h := newHarness(t, func(c *config.Config) {
+		c.OIDC = []config.OIDCProvider{{ID: "corp", Name: "Corp SSO", Issuer: idp.Issuer(), ClientID: idp.ClientID, ClientSecret: idp.ClientSecret,
+			Scopes: []string{"openid", "profile", "email", "groups"}, GroupsClaim: "groups", UsernameClaim: "preferred_username",
+			AllowedGroups: []string{"db-team"}, AssumeFreshReauth: true}}
+	})
+	h.user("admin0", core.RoleAdmin)
+	idp.SetClaims(map[string]any{"sub": "sub-bob", "preferred_username": "bob", "groups": []any{"db-team"}})
+	idp.OmitAuthTime = true
+	c := h.client()
+	if _, err := ssoLogin(t, h, idp, c, ""); err != nil {
+		t.Fatal(err)
+	}
+	if loc, _ := ssoLogin(t, h, idp, c, "?reauth=1"); strings.Contains(loc, "reauth_not_fresh") {
+		t.Fatalf("configured provider: explicit re-auth without auth_time rejected: %s", loc)
+	}
+}
