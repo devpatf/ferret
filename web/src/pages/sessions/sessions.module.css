@@ -1,0 +1,37 @@
+.liveGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.live { padding: 14px 16px; display: grid; gap: 12px; animation: rise .28s var(--ease) both; }
+.row1 { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.row1 code { font-weight: 500; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dur { margin-left: auto; font: 500 14px/1 var(--mono); font-variant-numeric: tabular-nums; }
+.meta { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12.5px; color: var(--fg-muted); align-items: center; }
+.acts { display: flex; gap: 6px; flex-wrap: wrap; }
+.filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+.filters input { width: 180px; }
+.search { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.search input { width: 360px; max-width: 100%; }
+.hits { display: grid; gap: 6px; margin-top: 10px; }
+.hit { display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 12px; align-items: center; padding: 10px 14px; text-align: left; cursor: pointer; width: 100%; font: inherit; color: inherit; }
+.hit:hover { background: var(--surface-2); }
+.hit pre { margin: 0; font: 400 12.5px/1.4 var(--mono); color: var(--fg-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.hit mark { background: color-mix(in oklab, var(--warn) 30%, transparent); color: var(--fg); border-radius: 2px; }
+.more { display: flex; justify-content: center; padding: 14px; }
+
+/* detail */
+.grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
+.side { display: grid; gap: 16px; min-width: 0; }
+.evlist { list-style: none; margin: 0; padding: 6px; display: grid; gap: 2px; max-height: 420px; overflow-y: auto; }
+.evlist button { display: grid; grid-template-columns: 44px 18px minmax(0,1fr); align-items: start; gap: 8px; width: 100%; padding: 8px; border: 0; border-radius: 6px; background: transparent; text-align: left; cursor: pointer; font-size: 13px; color: var(--fg); }
+.evlist button:hover { background: var(--surface-2); }
+.evlist button.cur { background: color-mix(in oklab, var(--accent) 10%, transparent); }
+.evlist .t { font: 400 12px/1.5 var(--mono); color: var(--fg-subtle); font-variant-numeric: tabular-nums; }
+.evlist :global(.ic) { margin-top: 2px; color: var(--c, var(--fg-muted)); }
+.evlist small { display: block; color: var(--fg-muted); font: 400 12px/1.4 var(--mono); overflow-wrap: anywhere; }
+.k0 { --c: var(--accent); } .k1 { --c: var(--h4); } .k2 { --c: var(--warn); } .k3 { --c: var(--h6); } .k4 { --c: var(--fg-subtle); } .k5 { --c: var(--err); } .k6 { --c: var(--ok); }
+.liveBox { border-radius: 12px; overflow: hidden; border: 1px solid var(--line); background: var(--term-bg); }
+.liveBar { display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: color-mix(in oklab, var(--term-bg) 88%, var(--term-fg)); color: var(--term-fg); flex-wrap: wrap; }
+.liveBar code { font-size: 13px; }
+.liveScreen { height: 440px !important; }
+.recSearch { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; align-items: center; }
+.recSearch input { width: 260px; max-width: 100%; }
+@media (max-width: 1180px) { .grid { grid-template-columns: minmax(0,1fr); } }
+@media (max-width: 640px) { .liveScreen { height: 320px; } .filters input { width: 100%; } }

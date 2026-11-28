@@ -1,0 +1,13 @@
+.inbox { display: grid; gap: 12px; }
+.req { padding: 18px; display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 16px; align-items: start; animation: rise .3s var(--ease) both; }
+.req h3 { font: 600 15px/1.3 var(--sans); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.req blockquote { margin: 10px 0 0; padding: 8px 12px; border-left: 2px solid var(--line-strong); color: var(--fg); background: var(--surface-2); border-radius: 0 6px 6px 0; font-size: 13.5px; overflow-wrap: anywhere; }
+.meta { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 10px; font-size: 12.5px; color: var(--fg-muted); }
+.meta b { color: var(--fg); font-weight: 500; }
+.acts { display: grid; gap: 8px; justify-items: stretch; min-width: 170px; }
+.done { grid-template-columns: 1fr; }
+.approvals { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+@media (max-width: 640px) {
+  .req { grid-template-columns: minmax(0,1fr); }
+  .acts { grid-template-columns: 1fr 1fr; min-width: 0; }
+}

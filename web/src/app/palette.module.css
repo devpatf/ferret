@@ -1,0 +1,16 @@
+.wrap { position: fixed; inset: 0; z-index: 55; display: grid; justify-items: center; align-items: start; padding: 12vh 16px 16px; }
+.box { width: min(620px, 100%); background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); overflow: hidden; animation: pop .16s var(--ease); display: flex; flex-direction: column; max-height: 70vh; }
+.inputRow { display: flex; align-items: center; gap: 10px; padding: 0 14px; border-bottom: 1px solid var(--line); color: var(--fg-subtle); }
+.inputRow input { flex: 1; height: 52px; border: 0; background: transparent; font-size: 15px; outline: none; color: var(--fg); min-width: 0; }
+.inputRow kbd { font: 500 11px/1 var(--mono); padding: 3px 5px; border-radius: 4px; border: 1px solid var(--line); color: var(--fg-muted); }
+.list { list-style: none; margin: 0; padding: 6px; overflow-y: auto; }
+.group { padding: 10px 10px 4px; }
+.item { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 6px 10px; border-radius: 7px; cursor: pointer; color: var(--fg); font-size: 13.5px; }
+.item :global(.ic) { color: var(--fg-subtle); }
+.item[aria-selected="true"] { background: color-mix(in oklab, var(--accent) 11%, transparent); }
+.item[aria-selected="true"] :global(.ic) { color: var(--accent); }
+.item small { margin-left: auto; color: var(--fg-subtle); font: 400 12px/1 var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
+.item code { font-size: 13px; }
+.empty { padding: 18px 14px; color: var(--fg-muted); font-size: 13.5px; }
+.foot { display: flex; gap: 14px; padding: 8px 14px; border-top: 1px solid var(--line); font-size: 12px; color: var(--fg-subtle); }
+.foot kbd { font: 500 11px/1 var(--mono); padding: 2px 4px; border-radius: 3px; border: 1px solid var(--line); }

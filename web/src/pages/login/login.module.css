@@ -1,0 +1,22 @@
+.wrap { flex: 1; display: grid; place-items: center; position: relative; z-index: 1; padding-block: 28px; }
+.col { width: min(410px, 100%); }
+.card { width: 100%; padding: 30px 28px 26px; background: color-mix(in oklab, var(--surface) 94%, transparent); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); animation: rise .3s var(--ease); }
+.mark { width: 44px; height: 44px; color: var(--accent); display: block; transition: transform .4s var(--ease); }
+.gathering .mark { transform: scale(1.12); }
+.card h1 { font: 600 23px/1.2 var(--sans); letter-spacing: -.015em; margin: 16px 0 4px; }
+.host { font: 400 13px/1.4 var(--mono); color: var(--fg-muted); }
+.stack { display: grid; gap: 10px; margin-top: 22px; }
+.stack > a, .stack > button { width: 100%; justify-content: flex-start; }
+.hint { margin-left: auto; font: 400 12px/1 var(--sans); opacity: .75; }
+.or { display: flex; align-items: center; gap: 12px; margin: 18px 0 14px; color: var(--fg-subtle); font-size: 12px; }
+.or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.form { display: grid; gap: 12px; }
+.foot { text-align: center; color: var(--fg-subtle); font-size: 12.5px; max-width: 46ch; margin: 18px auto 0; text-wrap: balance; }
+.out { animation: gather .5s var(--ease) forwards; }
+@keyframes gather { to { opacity: 0; transform: scale(.98) translateY(-6px); } }
+.step { display: grid; gap: 12px; margin-top: 20px; }
+.code { font: 500 22px/1 var(--mono) !important; letter-spacing: .3em; text-align: center; height: 48px !important; }
+.notice { margin-top: 16px; }
+.secret { display: grid; gap: 10px; margin-top: 16px; }
+.secret code { display: block; padding: 12px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--line); font-size: 14px; letter-spacing: .04em; overflow-wrap: anywhere; }
+@media (max-width: 640px) { .card { padding: 24px 20px 22px; } }

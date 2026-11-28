@@ -1,0 +1,28 @@
+.layout { display: grid; grid-template-columns: 200px minmax(0,1fr); gap: 24px; align-items: start; }
+.toc { position: sticky; top: calc(var(--topbar-h) + 20px); display: grid; gap: 2px; }
+.toc a { display: block; padding: 6px 10px; border-radius: 6px; color: var(--fg-muted); font-size: 13.5px; text-decoration: none; }
+.toc a:hover { background: var(--surface-2); color: var(--fg); }
+.sections { display: grid; gap: 16px; min-width: 0; }
+.section { scroll-margin-top: calc(var(--topbar-h) + 16px); }
+.rows { display: grid; }
+.srow { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 16px; align-items: center; padding: 14px 16px; border-top: 1px solid var(--line); }
+.srow:first-child { border-top: 0; }
+.srowMeta { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.inline { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+.inline > * { flex: 0 1 220px; }
+.sinkRow { display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 12px; align-items: center; padding: 12px 16px; border-top: 1px solid var(--line); }
+.sinkRow:first-child { border-top: 0; }
+.sinkRow b { font-weight: 600; }
+.caRow { display: grid; gap: 8px; padding: 14px 16px; border-top: 1px solid var(--line); }
+.caRow:first-child { border-top: 0; }
+.caHead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.caHead h3 { font: 600 13.5px/1.2 var(--sans); flex: 1; }
+.prop { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 12px; padding: 14px 16px; border-top: 1px solid var(--line); align-items: center; }
+.prop:first-child { border-top: 0; }
+.diff { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font: 400 12.5px/1.4 var(--mono); margin-top: 6px; }
+.diff .before { color: var(--err); text-decoration: line-through; text-decoration-color: color-mix(in oklab, var(--err) 60%, transparent); }
+.diff .after { color: var(--ok); }
+.hookRow { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
+.hookRow:first-child { border-top: 0; }
+@media (max-width: 1180px) { .layout { grid-template-columns: minmax(0,1fr); } .toc { display: none; } }
+@media (max-width: 640px) { .srow, .prop { grid-template-columns: minmax(0,1fr); } .srowMeta { justify-content: flex-start; } }

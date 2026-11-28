@@ -1,0 +1,45 @@
+/* Global base: reset, typography, a few utilities and shared keyframes. Components use CSS Modules. */
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 400 14px/1.5 var(--sans); -webkit-font-smoothing: antialiased; min-height: 100vh; }
+button, input, select, textarea { font: inherit; color: inherit; }
+code, .mono, kbd, samp { font-family: var(--mono); font-size: .92em; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; text-underline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+h1, h2, h3, h4 { text-wrap: balance; margin: 0; }
+p { margin: 0; }
+::selection { background: color-mix(in oklab, var(--accent) 26%, transparent); }
+
+.num { font-variant-numeric: tabular-nums; }
+.muted { color: var(--fg-muted); }
+.subtle { color: var(--fg-subtle); }
+.small { font-size: 12.5px; }
+.label { font: 500 11.5px/1.3 var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--fg-subtle); }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.ic { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.stack { display: grid; gap: 12px; align-content: start; }
+.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.grow { flex: 1; }
+.ok-fg { color: var(--ok); } .warn-fg { color: var(--warn); } .err-fg { color: var(--err); } .seal-fg { color: var(--seal); }
+
+@keyframes rise { from { opacity: 0; transform: translateY(4px); } }
+@keyframes fade { from { opacity: 0; } }
+@keyframes breathe { 50% { opacity: .45; } }
+@keyframes pop { from { opacity: 0; transform: scale(.97) translateY(-3px); } }
+@keyframes slide { from { transform: translateX(24px); opacity: 0; } }
+@keyframes shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+
+/* View transitions (navigation): content fades in with a 4px rise. */
+::view-transition-old(root) { animation: none; }
+::view-transition-new(root) { animation: rise .24s var(--ease); }
+
+/* xterm: scrollbar slider colors (xterm injects these via <style>, which a strict CSP blocks). */
+.xterm .xterm-scrollable-element > .scrollbar > .slider { background: color-mix(in oklab, var(--term-fg) 22%, transparent); }
+.xterm .xterm-scrollable-element > .scrollbar > .slider:hover { background: color-mix(in oklab, var(--term-fg) 34%, transparent); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; animation-delay: 0s !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+  ::view-transition-new(root) { animation: fade .2s linear !important; animation-duration: .2s !important; }
+}
