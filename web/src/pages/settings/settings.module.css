@@ -23,6 +23,9 @@
 .diff { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font: 400 12.5px/1.4 var(--mono); margin-top: 6px; }
 .diff .before { color: var(--err); text-decoration: line-through; text-decoration-color: color-mix(in oklab, var(--err) 60%, transparent); }
 .diff .after { color: var(--ok); }
+.staff { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.staff li { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.staff .diff { margin-top: 0; }
 .hookRow { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
 .hookRow:first-child { border-top: 0; }
 @media (max-width: 1180px) { .layout { grid-template-columns: minmax(0,1fr); } .toc { display: none; } }

@@ -13,11 +13,17 @@ import { relative, when } from "../../lib/fmt";
 type Gate = (before: unknown, after: unknown) => boolean;
 /** docs/contracts.md §6: which changes need a second approval when dual control is on */
 const GATED: Record<string, Gate> = {
+  "security.sso_only": (b, a) => b === true && a === false,
   "security.dual_control": (b, a) => b === true && a === false,
   "security.admins_view_recordings": (b, a) => b !== true && a === true,
+  "security.require_same_ip": (b, a) => b === true && a === false,
+  "security.browser_login": (b, a) => b !== true && a === true,
   "retention.recordings_days": (b, a) => Number(a) < Number(b),
   "retention.audit_days": (b, a) => Number(a) < Number(b),
   "audit.sinks": () => true,
+  "audit.tsa_url": (b, a) => !!b && a !== b,
+  "notify.webhooks": () => true,
+  "notify.ntfy": () => true,
 };
 
 const SECURITY = ["security.sso_only", "security.dual_control", "security.admins_view_recordings", "security.require_same_ip", "security.browser_login"] as const;
@@ -548,6 +554,12 @@ function CaKeys({ t }: { t: TFunc }) {
   );
 }
 
+/** Proposal keys: setting keys, or "<kind>:<id>" for privileged changes of users and groups. */
+function proposalKind(key: string): string {
+  const k = key.slice(0, key.indexOf(":") + 1);
+  return { "user.roles:": "userRoles", "user.password:": "password", "group.roles:": "groupRoles", "group.members:": "groupMembers", "user.delete:": "userDelete", "group.delete:": "groupDelete" }[k] ?? "setting";
+}
+
 function DualControl({ proposals, loading, t }: { proposals: Proposal[]; loading: boolean; t: TFunc }) {
   const qc = useQueryClient();
   const { me } = useSession();
@@ -562,7 +574,8 @@ function DualControl({ proposals, loading, t }: { proposals: Proposal[]; loading
     onError: (e) => toast(isApiError(e) ? e.message : t("common.error"), { icon: "x", tone: "err" }),
   });
   const open = proposals.filter((p) => p.status === "pending");
-  const fmt = (v: unknown) => (typeof v === "object" ? JSON.stringify(v).slice(0, 80) : String(v));
+  const fmt = (v: unknown): string =>
+    v === null || v === undefined ? "—" : Array.isArray(v) ? (v.length ? v.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join(", ") : t("settings.none")) : typeof v === "object" ? JSON.stringify(v).slice(0, 80) : String(v);
   return (
     <Section id="dual" title={t("settings.dual")} sub={t("settings.dualSub")}>
       {loading ? (
@@ -581,14 +594,30 @@ function DualControl({ proposals, loading, t }: { proposals: Proposal[]; loading
               <div key={p.id} className={s.prop}>
                 <div>
                   <div className="row">
-                    <code>{p.key}</code>
+                    {p.change?.subject ? <b>{t(`settings.pk.${proposalKind(p.key)}`, { subject: p.change.subject })}</b> : <code>{p.key}</code>}
                     <Badge tone="warn" icon="users">{t("settings.pending")}</Badge>
                   </div>
-                  <div className={s.diff}>
-                    <span className={s.before}>{fmt(p.change?.before)}</span>
-                    <Icon name="arrow" className="subtle" />
-                    <span className={s.after}>{fmt(p.change?.after)}</span>
-                  </div>
+                  {proposalKind(p.key) !== "password" && (
+                    <div className={s.diff}>
+                      <span className={s.before}>{fmt(p.change?.before)}</span>
+                      <Icon name="arrow" className="subtle" />
+                      <span className={s.after}>{p.change?.after === null && proposalKind(p.key).endsWith("delete") ? t("settings.deleted") : fmt(p.change?.after)}</span>
+                    </div>
+                  )}
+                  {proposalKind(p.key) !== "userRoles" && (p.change?.staff_changes ?? []).length > 0 && (
+                    <ul className={s.staff} aria-label={t("settings.staffChanges")}>
+                      {p.change!.staff_changes!.map((c) => (
+                        <li key={c.user_id}>
+                          <Who name={c.name} />
+                          <span className={s.diff}>
+                            <span className={s.before}>{fmt(c.before)}</span>
+                            <Icon name="arrow" className="subtle" />
+                            <span className={s.after}>{fmt(c.after)}</span>
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                   <div className="small muted row" style={{ marginTop: 6 }}>
                     <Who name={p.proposer_name} /> · {when(p.created_at)} · {relative(p.created_at)} · {t("settings.expires", { time: relative(p.expires_at) })}
                     {p.reason && <> · “{p.reason}”</>}

@@ -21,7 +21,7 @@ export const system = {
 export interface MockUser { id: string; name: string; email?: string; display_name?: string; status: string; source: string; created_at: string; last_sso_at?: string; break_glass: boolean; roles: string[]; groups: string[] }
 export interface MockGroup { id: string; name: string; source: string; idp_ref?: string; members: string[]; roles: string[]; managed_by: string }
 export const users: MockUser[] = [
-  { id: "u_alice", name: "alice", email: "alice@example.com", display_name: "Alice Example", status: "active", source: "oidc:corp", created_at: ago(86400 * 200), last_sso_at: ago(360), break_glass: false, roles: ["admin", "auditor"], groups: ["sre", "oncall", "db-owners"] },
+  { id: "u_alice", name: "alice", email: "alice@example.com", display_name: "Alice Example", status: "active", source: "oidc:corp", created_at: ago(86400 * 200), last_sso_at: ago(360), break_glass: false, roles: ["admin"], groups: ["sre", "oncall", "db-owners"] },
   { id: "u_bob", name: "bob", email: "bob@example.com", display_name: "Bob Example", status: "active", source: "oidc:corp", created_at: ago(86400 * 150), last_sso_at: ago(7500), break_glass: false, roles: ["user"], groups: ["developers"] },
   { id: "u_carol", name: "carol", email: "carol@example.com", display_name: "Carol Example", status: "active", source: "oidc:corp", created_at: ago(86400 * 120), last_sso_at: ago(1080), break_glass: false, roles: ["auditor"], groups: ["auditors"] },
   { id: "u_dave", name: "dave", email: "dave@example.com", status: "active", source: "oidc:corp", created_at: ago(86400 * 40), last_sso_at: ago(1260), break_glass: false, roles: ["user"], groups: ["contractors"] },
@@ -310,9 +310,10 @@ export const settings: Record<string, unknown> = {
   "ssh.banner": "Authorized use only. Sessions are recorded.",
 };
 
-export interface MockProposal { id: string; key: string; change: { before: unknown; after: unknown }; reason?: string; proposer_id: string; proposer_name: string; status: string; created_at: string; expires_at: string; decided_by?: string; decided_by_name?: string; decided_at?: string; comment?: string }
+export interface MockProposal { id: string; key: string; change: { before: unknown; after: unknown; subject?: string; staff_changes?: { user_id: string; name: string; before: string[]; after: string[] }[] }; reason?: string; proposer_id: string; proposer_name: string; status: string; created_at: string; expires_at: string; decided_by?: string; decided_by_name?: string; decided_at?: string; comment?: string }
 export const proposals: MockProposal[] = [
   { id: "dc_1", key: "retention.recordings_days", change: { before: 90, after: 30 }, proposer_id: "u_breakglass", proposer_name: "breakglass", created_at: ago(5400), expires_at: iso(T0 + 7 * 86400_000 - 5400_000), status: "pending", reason: "Storage nearly full" },
+  { id: "dc_3", key: "user.roles:u_erin", change: { before: ["user"], after: ["admin", "user"], subject: "roles of user erin", staff_changes: [{ user_id: "u_erin", name: "erin", before: ["user"], after: ["admin", "user"] }] }, proposer_id: "u_breakglass", proposer_name: "breakglass", created_at: ago(2400), expires_at: iso(T0 + 7 * 86400_000 - 2400_000), status: "pending", reason: "On-call rotation" },
   { id: "dc_2", key: "security.admins_view_recordings", change: { before: false, after: true }, proposer_id: "u_alice", proposer_name: "alice", created_at: ago(900), expires_at: iso(T0 + 7 * 86400_000 - 900_000), status: "pending" },
 ];
 

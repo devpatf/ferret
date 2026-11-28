@@ -10,6 +10,7 @@
 
 .tag { display: inline-flex; align-items: center; height: 22px; padding: 0 7px; border-radius: var(--r-chip); font: 400 12px/1 var(--mono); color: var(--fg-muted); background: var(--surface-2); border: 1px solid var(--line); white-space: nowrap; vertical-align: middle; }
 .tag b { font-weight: 500; color: var(--fg); }
+.idpTag { gap: 4px; border-style: dashed; background: transparent; }
 .tags { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; }
 
 .hash { display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 3px 0 7px; border-radius: var(--r-chip); border: 1px solid var(--line); background: var(--surface-2);

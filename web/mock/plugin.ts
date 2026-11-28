@@ -7,7 +7,8 @@ import * as F from "./fixtures.ts";
 type Req = IncomingMessage & { body?: unknown };
 type Handler = (req: Req, res: ServerResponse, p: Record<string, string>, q: URLSearchParams) => unknown | Promise<unknown>;
 
-const state = { loggedIn: process.env.MOCK_LOGGED_OUT !== "1", roles: (process.env.MOCK_ROLES ?? "admin,auditor").split(","), reauthAt: Date.now(), enroll: false };
+// admin and auditor are mutually exclusive; MOCK_ROLES=auditor shows the audit pages
+const state = { loggedIn: process.env.MOCK_LOGGED_OUT !== "1", roles: (process.env.MOCK_ROLES ?? "admin").split(","), reauthAt: Date.now(), enroll: false };
 const sse = new Set<ServerResponse>();
 
 function send(res: ServerResponse, status: number, body?: unknown, type = "application/json") {
@@ -166,10 +167,15 @@ on("GET", `${V}/grants`, () => list(F.grants));
 on("POST", `${V}/grants/:id/revoke`, () => undefined);
 on("GET", `${V}/approvals/:code`, (_r, res, p) =>
   p.code.toUpperCase() === "KQ7M-4X2D"
-    ? { id: "ap_1", purpose: "login", code: "KQ7M-4X2D", source_ip: "198.51.100.7", client_version: "SSH-2.0-OpenSSH_9.9", target: "db01", login: "root", key_fp: F.sshKeys[0]!.fingerprint, via: "jump", expires_at: new Date(Date.now() + 112_000).toISOString(), status: "pending", user: { name: "alice" }, same_ip: true }
+    ? { id: "ap_1", purpose: "login", code: "KQ7M-4X2D", source_ip: "198.51.100.7", client_version: "SSH-2.0-OpenSSH_9.9", target: "db01", login: "root", key_fp: F.sshKeys[0]!.fingerprint, via: "jump", expires_at: new Date(Date.now() + 112_000).toISOString(), status: "pending", user: { name: "alice" }, same_ip: process.env.MOCK_OTHER_IP !== "1" }
     : err(res, 404, "not_found", "unknown code"),
 );
-on("POST", `${V}/approvals/:code/approve`, () => undefined);
+on("POST", `${V}/approvals/:code/approve`, (req, res) => {
+  // MOCK_OTHER_IP=1 simulates a browser on another address than the SSH client
+  const ack = (req.body as { acknowledge_source_ip?: string } | undefined)?.acknowledge_source_ip;
+  if (process.env.MOCK_OTHER_IP === "1" && ack !== "198.51.100.7") return err(res, 400, "bad_request", "confirm the SSH source address (acknowledge_source_ip) to approve");
+  return undefined;
+});
 on("POST", `${V}/approvals/:code/deny`, () => undefined);
 on("GET", `${V}/tickets`, () => list(F.tickets));
 on("POST", `${V}/tickets`, (req) => {
@@ -288,10 +294,19 @@ on("POST", `${V}/users`, (req) => {
   return u;
 });
 on("PUT", `${V}/users/:id`, (req, _s, p) => Object.assign(F.users.find((x) => x.id === p.id)!, req.body));
-on("PUT", `${V}/users/:id/roles`, (req, _s, p) => {
+on("PUT", `${V}/users/:id/roles`, (req, res, p) => {
   const u = F.users.find((x) => x.id === p.id)!;
-  u.roles = (req.body as { roles: string[] }).roles;
-  return u;
+  const roles = (req.body as { roles: string[] }).roles;
+  if (roles.includes("admin") && roles.includes("auditor")) return err(res, 400, "bad_request", `the roles admin and auditor are mutually exclusive (user ${u.name} would hold both)`);
+  const staff = (r: string[]) => r.filter((x) => x === "admin" || x === "auditor").join();
+  // granting or revoking admin/auditor is a privileged change: a proposal while dual control is on
+  if (staff(roles) !== staff(u.roles) && F.settings["security.dual_control"]) {
+    const pr = proposal(`user.roles:${u.id}`, u.roles, roles);
+    Object.assign(pr.change, { subject: `roles of user ${u.name}`, staff_changes: [{ user_id: u.id, name: u.name, before: u.roles, after: roles }] });
+    return send(res, 202, { proposal: pr, proposals: [pr] });
+  }
+  u.roles = roles;
+  return { roles };
 });
 on("POST", `${V}/users/:id/disable`, (_r, _s, p) => {
   F.users.find((x) => x.id === p.id)!.status = "disabled";

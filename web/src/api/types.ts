@@ -514,6 +514,8 @@ export interface IdentityProvider {
 export interface ClaimMapping {
   username: string;
   email?: string;
+  /** the IdP marked the email as verified (only then it links pre-provisioned accounts) */
+  email_verified?: boolean;
   display_name?: string;
   idp_groups: string[];
   groups: string[];
@@ -532,7 +534,8 @@ export type SettingsMap = Record<string, unknown>;
 export interface Proposal {
   id: string;
   key: string;
-  change: { before: unknown; after: unknown };
+  /** privileged changes add subject ("roles of user bob") and the staff role changes per user */
+  change: { before: unknown; after: unknown; subject?: string; staff_changes?: { user_id: string; name: string; before: string[]; after: string[] }[] };
   reason?: string;
   proposer_id: string;
   proposer_name: string;

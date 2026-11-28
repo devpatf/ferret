@@ -4,21 +4,33 @@
 //   FERRET_URL=http://127.0.0.1:18090 FERRET_SETUP_URL='http://127.0.0.1:18090/setup?token=…' npm run e2e:ui
 //
 // Walks first-run setup (TOTP), every page as admin (creates a target, a user, a group, a policy, runs
-// the simulator, changes settings incl. a dual-control proposal, adds an SSH key and an API token), the
-// MFA enrollment of a second admin, and the audit/integrity pages as an auditor who also approves the
-// proposal. Fails on console errors, uncaught exceptions, unexpected HTTP errors and failed requests.
+// the simulator, changes settings, adds an SSH key and an API token), the forced MFA enrollment of a
+// second admin who then files dual-control proposals (a staff role change and a retention change), the
+// enrollment of an auditor who reviews the audit log and integrity and approves both proposals, a
+// browser login approval (an SSH keyboard-interactive login from 127.0.0.2, so the page has to
+// acknowledge the SSH source address) and adding an authenticator app to an older session.
+// Fails on console errors, uncaught exceptions, unexpected HTTP errors and failed requests.
 // Screenshots (light and dark) go to FERRET_SHOTS (default: e2e/shots).
 //
-// Optional: CHROMIUM (default /usr/bin/chromium), FERRET_SETUP_LOG (server log to read the setup URL from).
+// Re-authentication: approving a browser login needs a sign-in with a second factor ≤ 5 min old, MFA
+// changes one ≤ 10 min old. The walk waits until the sessions opened at its start are that old (the
+// run takes about 11 minutes) so the re-auth dialogs are exercised. FERRET_E2E_QUICK=1 skips the waits
+// (the dialogs then do not appear; everything else is still checked).
+//
+// Optional: CHROMIUM (default /usr/bin/chromium), FERRET_SETUP_LOG (server log to read the setup URL from),
+// FERRET_SSH (default 127.0.0.1:12290, the server's SSH listener).
 import { createHmac } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import puppeteer, { type ElementHandle, type HTTPResponse, type Page } from "puppeteer-core";
+import puppeteer, { type Browser, type ElementHandle, type HTTPResponse, type Page } from "puppeteer-core";
+import ssh2 from "ssh2";
 
 const BASE = (process.env.FERRET_URL ?? "http://127.0.0.1:18090").replace(/\/$/, "");
 const SHOTS = process.env.FERRET_SHOTS ?? join(import.meta.dirname, "shots");
 const CHROMIUM = process.env.CHROMIUM ?? "/usr/bin/chromium";
 const PASSWORD = "correct-horse-battery-1";
+const QUICK = process.env.FERRET_E2E_QUICK === "1";
+const [SSH_HOST, SSH_PORT] = (process.env.FERRET_SSH ?? "127.0.0.1:12290").split(":") as [string, string];
 
 function setupURL(): string {
   if (process.env.FERRET_SETUP_URL) return process.env.FERRET_SETUP_URL;
@@ -66,11 +78,9 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const problems: string[] = [];
 let current: Page | null = null;
 let stepName = "start";
-/** [method, path regex, status]: responses that are part of the flow (re-auth prompt, logged-out probe). */
-const expected: [string, RegExp, number][] = [
-  ["GET", /^\/api\/v1\/me$/, 401],
-  ["POST", /^\/api\/v1\/me\/tokens$/, 403], // reauth_required → re-auth dialog → retried
-];
+/** [method, path regex, status]: responses that are part of the flow (logged-out probe). A 403
+ * reauth_required is always part of the flow: the client opens the re-auth dialog and retries. */
+const expected: [string, RegExp, number][] = [["GET", /^\/api\/v1\/me$/, 401]];
 
 const inflight = new Map<unknown, string>();
 
@@ -99,7 +109,14 @@ function watch(page: Page) {
     const u = new URL(r.url());
     const m = r.request().method();
     if (expected.some(([em, re, es]) => em === m && re.test(u.pathname) && es === st)) return;
-    problems.push(`[${stepName}] HTTP ${st}: ${m} ${u.pathname}${u.search}`);
+    const where = stepName;
+    void r
+      .text()
+      .catch(() => "")
+      .then((body) => {
+        if (st === 403 && body.includes('"reauth_required"')) return;
+        problems.push(`[${where}] HTTP ${st}: ${m} ${u.pathname}${u.search} ${body.slice(0, 200)}`);
+      });
   });
 }
 
@@ -289,6 +306,84 @@ async function secretOnPage(page: Page, sel: string): Promise<string> {
   return (await page.$eval(sel, (e) => e.textContent ?? "")).replace(/\s+/g, "");
 }
 
+// ---------- helpers for several sessions and the SSH side ----------
+
+async function newSession(browser: Browser): Promise<Page> {
+  const ctx = await browser.createBrowserContext();
+  const page = await ctx.newPage();
+  await page.setViewport({ width: 1440, height: 900 });
+  await page.evaluateOnNewDocument(() => {
+    try {
+      localStorage.setItem("ferret-lang", "en");
+    } catch {
+      /* ignore */
+    }
+  });
+  watch(page);
+  return page;
+}
+
+/** Waits until `since` is at least `ms` ago (skipped with FERRET_E2E_QUICK=1). */
+async function until(since: number, ms: number, what: string) {
+  if (QUICK) return;
+  const left = since + ms - Date.now();
+  if (left > 0) {
+    process.stdout.write(`  … waiting ${Math.ceil(left / 1000)} s until ${what}\n`);
+    await sleep(left);
+  }
+}
+
+/**
+ * Starts an SSH login with keyboard-interactive (browser confirmation) from 127.0.0.2, so the
+ * approving browser (127.0.0.1) is on a different address. Resolves with the approval URL; the
+ * client keeps waiting for the approval in the background.
+ */
+function browserLogin(username: string): Promise<{ url: string; end: () => void }> {
+  return new Promise((resolve, reject) => {
+    const c = new ssh2.Client();
+    let got = false;
+    c.on("keyboard-interactive", (_name, instructions, _lang, _prompts, finish) => {
+      const m = /https?:\/\/\S+\/a\/[A-Za-z0-9-]+/.exec(instructions);
+      if (m && !got) {
+        got = true;
+        resolve({ url: m[0], end: () => c.end() });
+      }
+      finish([""]); // Enter: wait for the browser
+    });
+    c.on("error", (e) => {
+      if (!got) reject(e);
+    });
+    c.on("ready", () => c.end());
+    c.connect({ host: SSH_HOST, port: Number(SSH_PORT), localAddress: "127.0.0.2", username, authHandler: ["keyboard-interactive"], tryKeyboard: true, readyTimeout: 180_000 });
+  });
+}
+
+/** Answers the re-auth dialog if it appears (it does once the session is older than the window). */
+async function reauthIfAsked(page: Page, secret: string | null, expectIt: boolean) {
+  const asked = await waitText(page, "Confirm it's you", expectIt ? 15000 : 2500).then(
+    () => true,
+    () => false,
+  );
+  if (expectIt && !asked) throw new Error("the re-auth dialog did not appear");
+  if (!asked) return;
+  await shot(page, `reauth-${stepName.replace(/\W+/g, "-")}`);
+  await fill(page, "Password", PASSWORD);
+  if (secret) await fill(page, "Authenticator code", await totp(secret));
+  await click(page, "Confirm", { exact: true });
+}
+
+/** Forced enrollment page of a local admin/auditor without a second factor; returns the TOTP secret. */
+async function enroll(page: Page, shotName?: string): Promise<string> {
+  await waitText(page, "Add a second factor");
+  const s = await secretOnPage(page, "code[class*=totpSecret]");
+  if (shotName) await shot(page, shotName);
+  await fill(page, "Authenticator code", await totp(s));
+  await click(page, "Verify", { exact: true });
+  await waitText(page, "My targets");
+  await settle(page);
+  return s;
+}
+
 // ---------- the walk ----------
 
 async function main() {
@@ -299,16 +394,8 @@ async function main() {
     args: ["--lang=en-US", "--no-first-run", "--no-default-browser-check"],
     defaultViewport: { width: 1440, height: 900 },
   });
-  const page = await browser.newPage();
+  const page = await newSession(browser);
   current = page;
-  watch(page);
-  await page.evaluateOnNewDocument(() => {
-    try {
-      localStorage.setItem("ferret-lang", "en");
-    } catch {
-      /* ignore */
-    }
-  });
 
   let adminSecret = "";
   await step("setup", async () => {
@@ -335,6 +422,44 @@ async function main() {
     await waitText(page, "My targets");
   });
 
+  // accounts for the later steps (dual control is still off: role changes need a fresh sign-in, which this is)
+  await step("accounts via the API", async () => {
+    for (const [name, roles] of [["dave", ["admin", "user"]], ["carol", ["auditor", "user"]], ["bob", null], ["erin", null], ["frank", null]] as const) {
+      const u = await apiCall<{ id: string }>(page, "POST", "/api/v1/users", { name, password: PASSWORD });
+      if (roles) await apiCall(page, "PUT", `/api/v1/users/${u.id}/roles`, { roles });
+    }
+  });
+
+  // sessions opened now are old enough for the re-auth checks at the end of the walk
+  const erin = await newSession(browser);
+  let erinSecret = "";
+  let erinAt = 0;
+  await step("erin: add TOTP, sign in with it", async () => {
+    current = erin;
+    await login(erin, "erin");
+    await waitPath(erin, "/targets");
+    await go(erin, "/profile", "Profile");
+    await click(erin, "Add authenticator app");
+    erinSecret = await secretOnPage(erin, '[role="dialog"] [class*=secret]');
+    await fill(erin, "Authenticator code", await totp(erinSecret));
+    await click(erin, "Verify", { exact: true });
+    await waitText(erin, "TOTP");
+    await settle(erin);
+    await logout(erin);
+    await login(erin, "erin", erinSecret);
+    await waitPath(erin, "/targets");
+    erinAt = Date.now();
+  });
+  const bob = await newSession(browser);
+  let bobAt = 0;
+  await step("bob: sign in (password only)", async () => {
+    current = bob;
+    await login(bob, "bob");
+    await waitPath(bob, "/targets");
+    bobAt = Date.now();
+  });
+  current = page;
+
   await step("config: targets", async () => {
     await go(page, "/config/targets", "Targets");
     await click(page, "New target");
@@ -346,7 +471,7 @@ async function main() {
     await settle(page);
     await click(page, "db01", { global: true });
     await click(page, "Test connection");
-    await waitText(page, "not reachable", 30000).catch(async () => waitText(page, "Unreachable", 1000));
+    await waitText(page, "not reachable", 30000);
     await settle(page);
     await shot(page, "config-target-test");
     await page.keyboard.press("Escape");
@@ -354,12 +479,12 @@ async function main() {
 
   await step("config: users", async () => {
     await go(page, "/config/users", "Users");
-    await click(page, "New local account");
-    await fill(page, "Login name", "bob");
-    await fill(page, "Email", "bob@example.com");
+    await click(page, "New user");
+    await fill(page, "Login name", "grace");
+    await fill(page, "Email", "grace@example.com");
     await fill(page, "Password", PASSWORD);
     await click(page, "Create", { exact: true });
-    await waitText(page, "bob@example.com");
+    await waitText(page, "grace@example.com");
     await settle(page);
     await shot(page, "config-users");
   });
@@ -373,7 +498,7 @@ async function main() {
     await settle(page);
     await click(page, "opslocal", { global: true });
     await waitText(page, "Members");
-    await toggle(page, "bob");
+    await toggle(page, "erin");
     await click(page, "Save", { exact: true });
     await settle(page);
     await shot(page, "config-groups");
@@ -389,7 +514,7 @@ async function main() {
     await click(page, "Create", { exact: true });
     await waitText(page, "ops-prod");
     await settle(page);
-    await select(page, "User", "bob");
+    await select(page, "User", "erin");
     await fill(page, "Login", "root");
     await click(page, "Simulate", { exact: true });
     await waitText(page, "ops-prod");
@@ -399,24 +524,17 @@ async function main() {
 
   await step("config: identity providers + tickets", async () => {
     await go(page, "/config/idp", "Identity providers");
-    await shot(page, "config-idp");
     await go(page, "/config/tickets", "Tickets");
   });
 
-  await step("settings: plain change + dual control", async () => {
+  await step("settings: change + dual control on", async () => {
     await go(page, "/settings", "Settings");
     await fill(page, "audit.tsa_url", "https://tsa.example.com/tsr");
     await click(page, "Save", { exact: true });
     await waitText(page, "Saved");
     await settle(page);
-    // turn dual control on (not gated), then shortening the audit retention needs a second person
     await toggle(page, "Dual control");
     await settle(page);
-    await fill(page, "Audit events (days)", "300");
-    await click(page, "Save", { exact: true });
-    await waitText(page, "second person");
-    await settle(page);
-    await shot(page, "settings");
   });
 
   await step("profile: SSH key + API token", async () => {
@@ -427,14 +545,9 @@ async function main() {
     await waitText(page, "alice@laptop");
     await click(page, "New token");
     await fill(page, "Name", "terraform");
+    await toggle(page, "metrics");
     await click(page, "Create", { exact: true });
-    // creating a token needs an authentication within the last 10 minutes; the sign-in above usually is
-    const reauth = await waitText(page, "Confirm it's you", 2500).then(() => true, () => false);
-    if (reauth) {
-      await fill(page, "Password", PASSWORD);
-      await fill(page, "Authenticator code", await totp(adminSecret));
-      await click(page, "Confirm", { exact: true });
-    }
+    await reauthIfAsked(page, adminSecret, false);
     await waitText(page, "fer_");
     await shot(page, "profile-token");
     await toggle(page, "I stored the token");
@@ -445,47 +558,41 @@ async function main() {
   await step("oversight pages as admin", async () => {
     await go(page, "/sessions", "Sessions");
     await go(page, "/integrity", "Integrity");
-    await shot(page, "integrity-admin");
     await go(page, "/requests", "Access requests");
     await go(page, "/targets", "My targets");
     await shot(page, "targets");
   });
 
-  // a second admin without MFA gets a restricted session that may only enroll a factor
-  await step("MFA enrollment of a second admin", async () => {
-    const u = await apiCall<{ id: string }>(page, "POST", "/api/v1/users", { name: "dave", password: PASSWORD });
-    await apiCall(page, "PUT", `/api/v1/users/${u.id}/roles`, { roles: ["admin", "user"] });
-    // the auditor for later
-    const c = await apiCall<{ id: string }>(page, "POST", "/api/v1/users", { name: "carol", password: PASSWORD });
-    await apiCall(page, "PUT", `/api/v1/users/${c.id}/roles`, { roles: ["auditor", "user"] });
+  // dave: a second admin, forced to enroll; files two proposals (alice created everyone, so only
+  // proposals by someone else can be approved by carol – "different person" rule)
+  await step("dave: MFA enrollment, staff role proposal, retention proposal", async () => {
     await logout(page);
     await login(page, "dave");
-    await waitText(page, "Add a second factor");
-    const s = await secretOnPage(page, "code[class*=totpSecret]");
-    await shot(page, "enroll");
-    await fill(page, "Authenticator code", await totp(s));
-    await click(page, "Verify", { exact: true });
-    await waitText(page, "My targets");
+    await enroll(page, "enroll");
+    await go(page, "/config/users", "Users");
+    await click(page, "frank", { global: true });
+    await waitText(page, "Save roles");
+    await toggle(page, "auditor ·");
+    await click(page, "Save roles", { exact: true });
+    await waitText(page, "Pending second approval");
     await settle(page);
+    await page.keyboard.press("Escape");
+    await go(page, "/settings", "Settings");
+    await fill(page, "Audit events (days)", "300");
+    await click(page, "Save", { exact: true });
+    await waitText(page, "Pending second approval");
+    await waitText(page, "Change roles of user frank");
+    await settle(page);
+    await shot(page, "settings-proposals");
     await logout(page);
   });
 
-  await step("auditor: enroll TOTP in profile, sign in again", async () => {
+  await step("carol: auditor MFA enrollment", async () => {
     await login(page, "carol");
-    await waitPath(page, "/targets");
-    await go(page, "/profile", "Profile");
-    await click(page, "Add authenticator app");
-    const s = await secretOnPage(page, '[role="dialog"] [class*=secret]');
-    await fill(page, "Authenticator code", await totp(s));
-    await click(page, "Verify", { exact: true });
-    await waitText(page, "TOTP");
-    await settle(page);
-    await logout(page);
-    await login(page, "carol", s);
-    await waitPath(page, "/targets");
+    await enroll(page);
   });
 
-  await step("auditor: audit log + event detail", async () => {
+  await step("carol: audit log + event detail", async () => {
     await go(page, "/audit", "Audit log");
     await click(page, "Config", { exact: true });
     await settle(page);
@@ -498,7 +605,7 @@ async function main() {
     await shot(page, "audit");
   });
 
-  await step("auditor: integrity verify", async () => {
+  await step("carol: integrity verify", async () => {
     await go(page, "/integrity", "Integrity");
     await click(page, "Verify now");
     await sleep(2500);
@@ -506,16 +613,55 @@ async function main() {
     await shot(page, "integrity");
   });
 
-  await step("auditor: approve the dual-control proposal", async () => {
+  await step("carol: approve both proposals", async () => {
     await go(page, "/settings", "Settings");
-    await waitText(page, "retention.audit_days");
-    await click(page, "Approve", { exact: true });
+    await waitText(page, "Change roles of user frank");
+    await shot(page, "settings-auditor");
+    for (let i = 0; i < 2; i++) {
+      await click(page, "Approve", { exact: true });
+      await waitText(page, "Change approved");
+      await settle(page);
+    }
     await waitText(page, "No changes are waiting for approval.");
     const st = await apiCall<Record<string, unknown>>(page, "GET", "/api/v1/settings");
     if (st["retention.audit_days"] !== 300) throw new Error(`approved proposal not applied: retention.audit_days=${String(st["retention.audit_days"])}`);
-    await settle(page);
-    await shot(page, "settings-auditor");
+    const done = await apiCall<{ items: { key: string }[] }>(page, "GET", "/api/v1/dual-control?status=approved");
+    if (!done.items.some((p) => p.key.startsWith("user.roles:"))) throw new Error("the role change proposal was not approved");
     await go(page, "/sessions", "Sessions");
+  });
+
+  // erin approves an SSH login from another address: the page must acknowledge the SSH source
+  // address, and the sign-in is older than 5 minutes, so the approval asks for a re-auth first
+  await step("erin: approve a browser login (source IP + re-auth)", async () => {
+    current = erin;
+    await until(erinAt, 5.5 * 60_000, "erin's sign-in is older than 5 minutes");
+    const ssh = await browserLogin("root@db01");
+    try {
+      await nav(erin, ssh.url);
+      await waitText(erin, "Different network");
+      await waitText(erin, "127.0.0.2");
+      await shot(erin, "confirm-ack");
+      await toggle(erin, "is the address of my SSH client");
+      await click(erin, "Approve login", { exact: true });
+      await reauthIfAsked(erin, erinSecret, !QUICK);
+      await waitText(erin, "Login approved for root@db01", 20000);
+      await shot(erin, "confirm-approved");
+    } finally {
+      ssh.end();
+    }
+  });
+
+  await step("bob: add an authenticator app (re-auth)", async () => {
+    current = bob;
+    await until(bobAt, 10.5 * 60_000, "bob's sign-in is older than 10 minutes");
+    await go(bob, "/profile", "Profile");
+    await click(bob, "Add authenticator app");
+    await reauthIfAsked(bob, null, !QUICK);
+    const s = await secretOnPage(bob, '[role="dialog"] [class*=secret]');
+    await fill(bob, "Authenticator code", await totp(s));
+    await click(bob, "Verify", { exact: true });
+    await waitText(bob, "TOTP");
+    await settle(bob);
   });
 
   await browser.close();
