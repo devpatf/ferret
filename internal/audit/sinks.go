@@ -131,6 +131,12 @@ func (l *Log) loadSinkConfig(ctx context.Context) error {
 // S3 sinks are checked for Object Lock. The caller audits the change (config.changed).
 func (l *Log) ConfigureSinks(ctx context.Context, cfg []SinkConfig) error {
 	seen := map[string]bool{}
+	validated := map[string]sink{}
+	defer func() {
+		for _, s := range validated {
+			s.close()
+		}
+	}()
 	out := make([]SinkConfig, 0, len(cfg))
 	for _, c := range cfg {
 		if c.ID == "" {
@@ -152,12 +158,12 @@ func (l *Log) ConfigureSinks(ctx context.Context, cfg []SinkConfig) error {
 			opts[k] = v
 		}
 		c.Options = opts
-		// Validate with the plain secrets, then store them encrypted.
+		// Validate with the plain secrets (S3: Object Lock check), then store them encrypted.
 		s, err := l.newSink(ctx, c, c.Enabled)
 		if err != nil {
 			return fmt.Errorf("audit: %w", err)
 		}
-		s.close()
+		validated[c.ID] = s
 		for _, f := range fields {
 			v, _ := opts[f].(string)
 			delete(opts, f)
@@ -187,8 +193,10 @@ func (l *Log) ConfigureSinks(ctx context.Context, cfg []SinkConfig) error {
 		if !c.Enabled {
 			continue
 		}
-		w, err := l.newWorker(ctx, c, false)
-		if err != nil {
+		w := &sinkWorker{l: l, cfg: c, s: validated[c.ID], wakeCh: make(chan struct{}, 1)}
+		delete(validated, c.ID)
+		if err := w.initState(ctx); err != nil {
+			w.s.close()
 			return err
 		}
 		l.sinkMu.Lock()

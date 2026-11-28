@@ -366,14 +366,21 @@ func (l *Log) emitLocked(ctx context.Context, e Event, hook txHook) (Event, erro
 	if err := l.rolloverLocked(ctx, now); err != nil {
 		return e, err
 	}
-	// Day boundary: seal the previous day's segment with a checkpoint so that retention can later
-	// remove whole days without breaking verifiability.
-	if l.head.Seq > 0 && dayOf(l.head.TS) != dayOf(now) && (l.lastCP == nil || l.lastCP.seq != l.head.Seq) {
-		if _, err := l.checkpointLocked(ctx, now, "segment", true); err != nil {
-			return e, fmt.Errorf("audit: segment checkpoint: %w", err)
-		}
+	if err := l.segmentLocked(ctx, now); err != nil {
+		return e, err
 	}
 	return l.appendLocked(ctx, e, now, hook)
+}
+
+// segmentLocked seals the previous day's segment with a checkpoint before the first event of a new
+// day is written, so that retention can later remove whole days without breaking verifiability.
+func (l *Log) segmentLocked(ctx context.Context, now time.Time) error {
+	if l.head.Seq > 0 && dayOf(l.head.TS) != dayOf(now) && (l.lastCP == nil || l.lastCP.seq != l.head.Seq) {
+		if _, err := l.checkpointLocked(ctx, now, "segment", true); err != nil {
+			return fmt.Errorf("audit: segment checkpoint: %w", err)
+		}
+	}
+	return nil
 }
 
 // rolloverLocked evolves the seal key to the epoch of now and records seal.rotated.
@@ -390,6 +397,9 @@ func (l *Log) rolloverLocked(ctx context.Context, now time.Time) error {
 		l.pendingRT = &rotation{from: from, to: target, steps: steps}
 	}
 	if rt := l.pendingRT; rt != nil {
+		if err := l.segmentLocked(ctx, now); err != nil {
+			return err
+		}
 		reason := "epoch"
 		if rt.steps > 1 {
 			reason = "catch-up"
