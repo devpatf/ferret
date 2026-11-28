@@ -111,7 +111,7 @@ func TestSSRFDeniedAddresses(t *testing.T) {
 			t.Fatalf("%s accepted", u)
 		}
 	}
-	for _, u := range []string{"https://hooks.example.com/x", "http://192.168.1.20:8080/", "http://10.0.0.5/", "http://127.0.0.1:2586/"} {
+	for _, u := range []string{"https://hooks.example.com/x", "http://172.16.20.20:8080/", "http://10.0.0.5/", "http://127.0.0.1:2586/"} {
 		if err := ValidateURL(u); err != nil {
 			t.Fatalf("%s rejected: %v", u, err)
 		}
