@@ -84,6 +84,25 @@ func (s *Store) UpdateMFAFactorData(ctx context.Context, id string, dataEnc []by
 	return affected(res, err)
 }
 
+// SwapMFAFactorData replaces the encrypted data only if it still equals oldEnc (compare-and-swap).
+// It returns ErrConflict when another request updated the factor first (e.g. a parallel use of the
+// same TOTP code) and ErrNotFound when the factor no longer exists.
+func (s *Store) SwapMFAFactorData(ctx context.Context, id string, oldEnc, newEnc []byte, usedAt time.Time) error {
+	res, err := s.DB.ExecContext(ctx, `UPDATE mfa_factors SET data_enc=?, last_used_at=? WHERE id=? AND data_enc=?`, newEnc, FormatTime(usedAt), id, oldEnc)
+	if err != nil {
+		return wrapErr(err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		if _, err := s.GetMFAFactor(ctx, id); err != nil {
+			return err
+		}
+		return ErrConflict
+	}
+	return nil
+}
+
 func (s *Store) DeleteMFAFactor(ctx context.Context, userID, id string) error {
 	res, err := s.DB.ExecContext(ctx, `DELETE FROM mfa_factors WHERE id=? AND user_id=?`, id, userID)
 	return affected(res, err)

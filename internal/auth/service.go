@@ -513,18 +513,26 @@ func (s *Service) verifyTOTP(ctx context.Context, userID, code string) bool {
 			continue
 		}
 		d.LastStep = step
+		if testHookTOTPBeforeStore != nil {
+			testHookTOTPBeforeStore()
+		}
 		enc, err := s.box.Seal(mfaPurpose(f.ID), encodeTOTP(d))
 		if err != nil {
 			return false
 		}
-		// persisting the step is what makes the code single-use; fail closed if it cannot be stored
-		if err := s.st.UpdateMFAFactorData(ctx, f.ID, enc, s.now()); err != nil {
+		// persisting the step is what makes the code single-use; fail closed if it cannot be stored.
+		// The update is a compare-and-swap on the ciphertext that was read: of two parallel requests
+		// with the same code only one can win.
+		if err := s.st.SwapMFAFactorData(ctx, f.ID, f.DataEnc, enc, s.now()); err != nil {
 			return false
 		}
 		return true
 	}
 	return false
 }
+
+// testHookTOTPBeforeStore lets tests interleave a second verification between check and store.
+var testHookTOTPBeforeStore func()
 
 func mfaPurpose(id string) string { return "mfa:" + id }
 
