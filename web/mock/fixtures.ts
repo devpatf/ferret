@@ -127,7 +127,7 @@ export function castFor(id: string): string {
   const F: [number, string][] = [];
   const out = (t: number, s: string) => F.push([t, s]);
   const typ = (t: number, s: string, sp = 0.075) => {
-    [...s].forEach((ch, i) => out(t + i * sp + (i % 7 === 3 ? 0.06 : 0), ch));
+    [...s].forEach((ch, i) => out(t + i * sp, ch));
     return t + s.length * sp + 0.1;
   };
   const PR = "\x1b[32mroot@db01\x1b[0m:~# ";

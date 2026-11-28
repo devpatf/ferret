@@ -477,6 +477,10 @@ export function mockApi(): Plugin {
           broadcast("integrity", {});
           return send(res, 200, { broken: F.integrityState.broken });
         }
+        if (url.pathname === "/__mock/stale") {
+          state.reauthAt = 0;
+          return send(res, 200, { stale: true });
+        }
         if (url.pathname === "/__mock/role") {
           state.roles = (url.searchParams.get("roles") ?? "admin,auditor").split(",");
           return send(res, 200, { roles: state.roles });

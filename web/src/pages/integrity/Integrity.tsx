@@ -58,6 +58,7 @@ export default function Integrity() {
     if (brokenAt && broken) {
       if (brokenAt >= c.from && brokenAt <= c.to) return "bad";
       if (c.from > brokenAt) return c.open ? "pend" : "after";
+      return "ok"; // links before the break were recomputed and matched
     }
     if (c.open) return "pend";
     if (lv && lv.ok && c.to <= lv.to) return "ok";

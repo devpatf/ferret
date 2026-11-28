@@ -1,3 +1,4 @@
-.host { background: var(--term-bg); padding: 12px 14px; min-height: 0; height: 100%; }
+/* The host gets its height from the caller's className (fit addon measures it); never from content. */
+.host { background: var(--term-bg); padding: 12px 14px; min-height: 0; overflow: hidden; }
 .host :global(.xterm) { height: 100%; }
 .host :global(.xterm-viewport) { background: transparent !important; }

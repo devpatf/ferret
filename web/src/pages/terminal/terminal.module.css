@@ -9,7 +9,7 @@
 .pill.err { color: var(--term-err); }
 .bar :global(button) { background: transparent; color: var(--term-fg); border-color: color-mix(in oklab, var(--term-fg) 22%, transparent); }
 .bar :global(button:hover) { background: color-mix(in oklab, var(--term-fg) 10%, transparent); }
-.screen { height: min(64vh, 640px); min-height: 360px; }
+.screen { height: min(64vh, 640px) !important; min-height: 360px; }
 .wt:fullscreen .screen { height: auto; flex: 1; }
 .overlay { position: absolute; inset: 46px 0 0; display: grid; place-items: center; background: color-mix(in oklab, var(--term-bg) 78%, transparent); backdrop-filter: blur(2px); animation: fade .2s var(--ease); padding: 16px; }
 .overlayCard { width: min(440px, 100%); padding: 20px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); display: grid; gap: 12px; }
