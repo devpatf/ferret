@@ -7,7 +7,7 @@ import { StandalonePage, hostOf } from "../../app/Standalone";
 import { useSession } from "../../app/session";
 import { api, isApiError } from "../../api/client";
 import { q, V1 } from "../../api/queries";
-import type { LoginApprovalView } from "../../api/types";
+import type { FlowOptions, LoginApprovalView } from "../../api/types";
 import { useT, type TFunc } from "../../i18n";
 import { Avatar, Button, Card, DecisionBox, ExplainPath, FingerprintChip, Icon, Kv, Notice, Skeleton, Tag, cx, type Step } from "../../ui";
 import { clock, hms } from "../../lib/fmt";
@@ -35,8 +35,11 @@ export default function Confirm() {
   const a = ap.data;
   const expiresAt = a ? new Date(a.expires_at).getTime() : 0;
   const left = Math.max(0, (expiresAt - now) / 1000);
-  const total = a ? Math.max(60, (expiresAt - (a.created_at ? new Date(a.created_at).getTime() : firstSeen || now)) / 1000) : 1;
-  const expired = !!a && left <= 0 && phase !== "approved" && phase !== "denied";
+  const total = a ? Math.max(60, (expiresAt - (firstSeen || now)) / 1000) : 1;
+  // an approval decided elsewhere (other tab, CLI timeout) shows its final state
+  const decided: Phase | null = a?.status === "approved" ? "approved" : a?.status === "denied" ? "denied" : null;
+  const shown: Phase = phase === "idle" && decided ? decided : phase;
+  const expired = !!a && (left <= 0 || a.status === "expired" || a.status === "canceled") && shown !== "approved" && shown !== "denied";
   const provider = me.user.source.startsWith("oidc:") ? me.user.source.slice(5) : system.data?.providers[0]?.id;
 
   const approve = async () => {
@@ -45,12 +48,12 @@ export default function Confirm() {
       let body: Record<string, unknown> = {};
       if (webauthnSupported() && me.mfa.passkeys > 0) {
         setPhase("passkey");
-        const begin = await api.post<Record<string, unknown> & { flow_id: string }>(`${V1}/auth/passkey/begin`, {}, { reauth: false });
+        const begin = await api.post<FlowOptions>(`${V1}/auth/webauthn/begin`, {}, { reauth: false });
         const credential = await getAssertion(begin);
         body = { webauthn: { flow_id: begin.flow_id, credential } };
       }
       setPhase("sending");
-      await api.post(`${V1}/approvals/${encodeURIComponent(code)}/approve`, body, { reauth: false });
+      await api.post(`${V1}/approvals/${encodeURIComponent(code)}/approve`, body, { reauth: false, authRedirect: false });
       setPhase("approved");
     } catch (e) {
       if (isApiError(e, "reauth_required")) {
@@ -79,7 +82,7 @@ export default function Confirm() {
       a
         ? [
             { state: "ok", title: me.mfa.passkeys > 0 && webauthnSupported() ? t("confirm.stepPasskey") : t("confirm.stepIdentity"), detail: `${me.user.name} · ${t("confirm.userVerification")}` },
-            { state: "ok", title: t("confirm.stepApproved", { what: `${a.login}@${a.target}` }), detail: a.policy ? t("confirm.stepPolicy", { policy: a.policy }) : t("confirm.stepPolicyNone") },
+            { state: "ok", title: t("confirm.stepApproved", { what: `${a.login}@${a.target}` }), detail: t("confirm.stepPolicyNone") },
             { state: "ok", title: t("confirm.stepBack"), detail: t("confirm.stepBackSub") },
           ]
         : [],
@@ -119,7 +122,7 @@ export default function Confirm() {
               left={left}
               total={total}
               expired={expired}
-              phase={phase}
+              phase={shown}
               err={err}
               steps={steps}
               onApprove={approve}
@@ -139,7 +142,7 @@ export default function Confirm() {
               <i />
               <span>{me.user.name}@laptop — zsh</span>
             </div>
-            <TermMock a={a} host={host} phase={phase} expired={expired} user={me.user.name} code={code} t={t} />
+            <TermMock a={a} host={host} phase={shown} expired={expired} user={me.user.name} code={code} t={t} />
           </div>
         </div>
       </div>
@@ -213,12 +216,18 @@ function ApprovalBody(p: {
           [
             t("confirm.route"),
             <span key="r">
-              <Tag>{route}</Tag> → <code>{a.target}</code> {a.target_address && <span className="subtle mono">{a.target_address}</span>}
+              <Tag>{route}</Tag> → <code>{a.target}</code>
             </span>,
           ],
-          ...(a.policy ? [[t("confirm.policy"), <code key="p">{a.policy}</code>] as [string, React.ReactNode]] : []),
         ]}
       />
+      {!a.same_ip && phase !== "approved" && phase !== "denied" && !expired && (
+        <div style={{ marginBottom: 14 }}>
+          <Notice tone="warn" icon="globe" title={t("confirm.otherIpTitle")}>
+            {t("confirm.otherIpBody", { ip: a.source_ip })}
+          </Notice>
+        </div>
+      )}
       {phase === "approved" ? (
         <ExplainPath steps={p.steps} stagger={260} />
       ) : phase === "denied" ? (

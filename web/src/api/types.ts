@@ -1,10 +1,11 @@
-// Shapes from docs/contracts.md §4–§6 and internal/core, internal/audit. JSON is snake_case, times are RFC 3339 UTC.
-// Fields marked "assumed" are not (yet) specified by the contract; the UI treats them as optional.
+// Shapes of the Go backend (internal/api handlers, internal/core, internal/audit, internal/recording,
+// docs/contracts.md §4–§6). JSON is snake_case, times are RFC 3339 UTC. Optional fields mirror the
+// `omitempty` tags (absent) or pointer fields (null) of the Go structs.
 
 export type Role = "admin" | "auditor" | "user";
 
 export interface ApiErrorBody {
-  error: { code: ErrorCode; message: string; proposal?: Proposal };
+  error: { code: ErrorCode; message: string };
 }
 export type ErrorCode =
   | "bad_request"
@@ -44,7 +45,7 @@ export interface User {
   created_at: string;
   last_sso_at?: string;
   break_glass: boolean;
-  /** assumed: list endpoints may include role/group names */
+  /** effective roles (direct and via groups) and group names; only in /users responses (UserView) */
   roles?: string[];
   groups?: string[];
 }
@@ -58,12 +59,35 @@ export interface Me {
   csrf_token: string;
   mfa: { totp: boolean; passkeys: number };
   approver: boolean;
+  /** restricted session (local admin without a second factor): may only enroll MFA and log out */
+  mfa_enrollment_required: boolean;
+}
+
+/** WebAuthn options sent by the server (…/begin): the browser options plus our flow id. */
+export interface FlowOptions {
+  public_key: Record<string, unknown>;
+  flow_id: string;
 }
 
 export interface MfaRequired {
   mfa_required: true;
   mfa_token: string;
   methods: ("totp" | "webauthn")[];
+  /** request options for the user's security keys (present when methods contains "webauthn") */
+  webauthn?: FlowOptions;
+}
+
+export interface TotpEnrollment {
+  secret: string;
+  otpauth_url: string;
+  enroll_id: string;
+}
+
+/** POST /api/v1/setup/begin; webauthn is null when passkeys are unavailable (public_url is an IP). */
+export interface SetupBegin {
+  setup_id: string;
+  totp: TotpEnrollment;
+  webauthn: FlowOptions | null;
 }
 
 export interface Group {
@@ -71,9 +95,10 @@ export interface Group {
   name: string;
   source: "local" | "idp" | string;
   idp_ref?: string;
-  /** assumed */
-  members?: string[];
-  roles?: string[];
+  /** member user ids */
+  members: string[];
+  roles: string[];
+  managed_by: "ui" | "file" | string;
 }
 
 export interface SSHKey {
@@ -93,16 +118,17 @@ export interface MfaDevice {
   kind: "totp" | "webauthn" | string;
   name: string;
   created_at: string;
-  last_used_at?: string;
+  last_used_at: string | null;
 }
 
 export interface ApiToken {
   id: string;
+  user_id: string;
   name: string;
   scopes: string[];
-  created_at?: string;
-  expires_at?: string;
-  last_used_at?: string;
+  created_at: string;
+  expires_at: string | null;
+  last_used_at: string | null;
 }
 
 export type TargetAuth = "ferret-ca" | "key" | "password";
@@ -120,8 +146,10 @@ export interface Target {
   managed_by: "ui" | "file" | string;
   created_at: string;
   updated_at: string;
-  /** write-only private key or password */
+  /** write-only private key or password ("" clears it, absent keeps it) */
   secret?: string;
+  /** responses only: a key or password is stored */
+  secret_set?: boolean;
 }
 
 export interface TargetTest {
@@ -183,9 +211,6 @@ export interface Grant {
   source: "request" | "ticket";
   request_id?: string;
   revoked_at?: string;
-  /** assumed */
-  user_name?: string;
-  target_name?: string;
 }
 
 export interface Ticket {
@@ -195,10 +220,9 @@ export interface Ticket {
   label: string;
   valid_until: string;
   uses_left: number;
+  /** user id of the creating admin */
   created_by: string;
   created_at: string;
-  /** assumed */
-  target_name?: string;
 }
 
 export interface LoginApprovalView {
@@ -212,11 +236,10 @@ export interface LoginApprovalView {
   key_fp?: string;
   via: "direct" | "jump" | "web" | string;
   expires_at: string;
+  status: "pending" | "approved" | "denied" | "expired" | "canceled" | string;
   user?: { name: string };
-  /** assumed (not in contract): shown when present */
-  created_at?: string;
-  policy?: string;
-  target_address?: string;
+  /** the browser's address equals the SSH client's address */
+  same_ip: boolean;
 }
 
 export interface Session {
@@ -234,14 +257,15 @@ export interface Session {
   ended_at?: string;
   end_reason?: string;
   recording_id?: string;
-  live: boolean;
+  /** only in GET /sessions lists (SessionView) */
+  live?: boolean;
 }
 
 export interface RecordingInfo {
   id: string;
   session_id: string;
   started: string;
-  ended?: string;
+  ended: string | null;
   bytes: number;
   chunks: number;
   duration: number;
@@ -298,8 +322,11 @@ export interface AuditEvent {
   prev: string;
   hash: string;
   seal: string;
-  /** only on GET /audit/events/{seq} */
-  checkpoint?: Checkpoint | null;
+}
+/** GET /api/v1/audit/events/{seq}: the event and the first checkpoint covering it */
+export interface AuditEventDetail {
+  event: AuditEvent;
+  checkpoint?: Checkpoint;
 }
 
 export interface ChainPos {
@@ -463,39 +490,61 @@ export interface SimulateRequest {
   at?: string;
 }
 
-/** assumed shape (contract only names the endpoints) */
+/** GET /api/v1/identity-providers (read-only, from ferret.yaml) */
 export interface IdentityProvider {
   id: string;
   name: string;
   issuer: string;
-  client_id?: string;
-  scopes?: string[];
-  groups_claim?: string;
-  username_claim?: string;
-  mappings?: { claim: string; value: string; group?: string; role?: string }[];
-  backchannel_logout?: boolean;
+  client_id: string;
+  scopes: string[] | null;
+  groups_claim: string;
+  username_claim: string;
+  /** IdP group → Ferret group (empty: groups are taken as-is) */
+  group_map: Record<string, string> | null;
+  /** IdP group → Ferret role */
+  role_map: Record<string, string> | null;
+  /** if set, sign-in requires membership in one of them */
+  allowed_groups: string[];
+  auto_create: boolean;
 }
-/** assumed shape */
-export interface ClaimPreview {
-  user: string;
-  last_login?: string;
-  claims: Record<string, unknown>;
+/** auth.Mapping: the claims run through the provider's mapping */
+export interface ClaimMapping {
+  username: string;
+  email?: string;
+  display_name?: string;
+  idp_groups: string[];
   groups: string[];
   roles: string[];
-  rules?: { claim: string; value: string; group?: string; role?: string; matched: boolean }[];
+  allowed: boolean;
+  denied_reason?: string;
+}
+/** GET /api/v1/identity-providers/{id}/preview?user= : the stored claims of the user's last login */
+export interface ClaimPreview {
+  claims: Record<string, unknown>;
+  mapping: ClaimMapping;
 }
 
 export type SettingsMap = Record<string, unknown>;
-/** assumed shape */
+/** store.Proposal (dual control); `change` is redacted */
 export interface Proposal {
   id: string;
   key: string;
-  before?: unknown;
-  after?: unknown;
-  proposed_by?: string | { id?: string; name?: string };
-  created_at?: string;
-  status?: "pending" | "approved" | "rejected" | string;
+  change: { before: unknown; after: unknown };
   reason?: string;
+  proposer_id: string;
+  proposer_name: string;
+  status: "pending" | "approved" | "rejected" | "expired" | string;
+  created_at: string;
+  expires_at: string;
+  decided_by?: string;
+  decided_by_name?: string;
+  decided_at?: string;
+  comment?: string;
+}
+/** 202 answer of PATCH /settings and PUT /audit/sinks when gated keys need a second person */
+export interface ProposalAccepted {
+  proposal: Proposal;
+  proposals: Proposal[];
 }
 
 export interface CAKeys {
@@ -505,16 +554,18 @@ export interface CAKeys {
   known_hosts_line: string;
 }
 
+/** notify.webhooks entry: GET shows secret_set, PATCH takes secret (absent = keep, "" = clear) */
 export interface WebhookConfig {
   id: string;
   url: string;
-  secret_enc?: string;
-  secret?: string;
   events: string[];
+  secret_set?: boolean;
+  secret?: string;
 }
+/** notify.ntfy: GET shows token_set, PATCH takes token (absent = keep, "" = clear) */
 export interface NtfyConfig {
   url: string;
   topic: string;
-  token_enc?: string;
+  token_set?: boolean;
   token?: string;
 }

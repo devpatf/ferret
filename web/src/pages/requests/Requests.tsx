@@ -304,6 +304,13 @@ function Grants({ admin }: { admin: boolean }) {
   const t = useT();
   const qc = useQueryClient();
   const grants = useQuery(q.grants());
+  const { me } = useSession();
+  // grants carry ids only: resolve names from the lists the caller may read
+  const users = useQuery({ ...q.users(), enabled: admin });
+  const targets = useQuery({ ...q.targets(), enabled: admin });
+  const mine = useQuery({ ...q.myTargets(), enabled: !admin });
+  const userName = (id: string) => (id === me.user.id ? me.user.name : users.data?.find((u) => u.id === id)?.name ?? id);
+  const targetName = (id: string) => targets.data?.find((x) => x.id === id)?.name ?? mine.data?.find((x) => x.target.id === id)?.target.name ?? id;
   const now = useNow();
   const revoke = useMutation({
     mutationFn: (g: Grant) => api.post(`${V1}/grants/${g.id}/revoke`),
@@ -332,10 +339,10 @@ function Grants({ admin }: { admin: boolean }) {
             {active.map((g) => (
               <tr key={g.id}>
                 <td>
-                  <Who name={g.user_name ?? g.user_id} size="md" />
+                  <Who name={userName(g.user_id)} size="md" />
                 </td>
                 <td>
-                  <code>{`${g.login}@${g.target_name ?? g.target_id}`}</code>
+                  <code>{`${g.login}@${targetName(g.target_id)}`}</code>
                 </td>
                 <td className="num">
                   {hms(g.valid_until).slice(0, 5)} UTC <span className="subtle">· {relative(g.valid_until, now)}</span>

@@ -15,6 +15,7 @@ export default function CfgTickets() {
   usePageTitle(t("nav.tickets"));
   const tickets = useQuery(q.tickets());
   const targets = useQuery(q.targets());
+  const users = useQuery(q.users());
   const qc = useQueryClient();
   const now = useNow();
   const [creating, setCreating] = useState(false);
@@ -27,7 +28,7 @@ export default function CfgTickets() {
       setRevoke(null);
     },
   });
-  const nameOf = (tk: Ticket) => tk.target_name ?? targets.data?.find((x) => x.id === tk.target_id)?.name ?? tk.target_id;
+  const nameOf = (tk: Ticket) => targets.data?.find((x) => x.id === tk.target_id)?.name ?? tk.target_id;
   return (
     <>
       <PageHeader title={t("nav.tickets")} description={t("tickets.lead")} actions={<Button variant="primary" icon="plus" onClick={() => setCreating(true)}>{t("tickets.new")}</Button>} />
@@ -65,7 +66,7 @@ export default function CfgTickets() {
                       {when(tk.valid_until)} UTC <span className="subtle">· {relative(tk.valid_until, now)}</span>
                     </td>
                     <td className="num">{expired ? <Badge>{t("tickets.used")}</Badge> : tk.uses_left}</td>
-                    <td className="muted">{tk.created_by} · {when(tk.created_at)}</td>
+                    <td className="muted">{users.data?.find((u) => u.id === tk.created_by)?.name ?? tk.created_by} · {when(tk.created_at)}</td>
                     <td className={tableCls.right}>
                       <Button size="sm" variant="danger" onClick={() => setRevoke(tk)}>
                         {t("tickets.revoke")}

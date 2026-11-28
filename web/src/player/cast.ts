@@ -157,7 +157,11 @@ export function segments(tl: Timeline, from: number, to: number): ({ kind: "out"
   return segs;
 }
 
-/** Side-track events (events.jsonl). The contract does not fix the line shape; accept common spellings. */
+/**
+ * Side-track events (GET …/recording/events, events.jsonl): one JSON object per line,
+ * {"t": <seconds since start>, "kind": "<audit type, e.g. exec, sftp.op, exit>", "data": {…}}
+ * (internal/recording writer.Event). Other spellings are tolerated for older or foreign files.
+ */
 export interface Marker {
   t: number;
   kind: string;

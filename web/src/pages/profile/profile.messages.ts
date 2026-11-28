@@ -3,8 +3,6 @@ const m: MessageModule = {
   en: {
     "profile.title": "Profile",
     "profile.lead": "Your account, the keys Ferret accepts for you, second factors and API tokens.",
-    "profile.setupMfaTitle": "Add a second factor now",
-    "profile.setupMfaBody": "Administrators need MFA. Register a passkey or an authenticator app before you continue.",
     "profile.account": "Account",
     "profile.signedIn": "Signed in",
     "profile.cli": "Command line",
@@ -53,8 +51,6 @@ const m: MessageModule = {
   de: {
     "profile.title": "Profil",
     "profile.lead": "Ihr Konto, die Keys, die Ferret für Sie akzeptiert, zweite Faktoren und API-Tokens.",
-    "profile.setupMfaTitle": "Richten Sie jetzt einen zweiten Faktor ein",
-    "profile.setupMfaBody": "Administratoren brauchen MFA. Registrieren Sie einen Passkey oder eine Authenticator-App, bevor Sie fortfahren.",
     "profile.account": "Konto",
     "profile.signedIn": "Angemeldet",
     "profile.cli": "Kommandozeile",

@@ -12,10 +12,9 @@ export default function CfgGroups() {
   const t = useT();
   usePageTitle(t("nav.groups"));
   const groups = useQuery(q.groups());
-  const users = useQuery(q.users());
   const [open, setOpen] = useState<Group | null>(null);
   const [creating, setCreating] = useState(false);
-  const memberCount = (g: Group) => g.members?.length ?? (users.data ?? []).filter((u) => u.groups?.includes(g.name)).length;
+  const memberCount = (g: Group) => g.members.length;
   return (
     <>
       <PageHeader title={t("nav.groups")} description={t("groups.lead")} actions={<Button icon="plus" onClick={() => setCreating(true)}>{t("groups.new")}</Button>} />
@@ -72,13 +71,15 @@ function GroupDrawer({ g, onClose }: { g: Group; onClose: () => void }) {
   const t = useT();
   const qc = useQueryClient();
   const users = useQuery(q.users());
-  const initial = useMemo(() => g.members ?? (users.data ?? []).filter((u) => u.groups?.includes(g.name)).map((u) => u.id), [g, users.data]);
+  const initial = useMemo(() => g.members ?? [], [g]);
   const [members, setMembers] = useState<string[]>(initial);
   const [roles, setRoles] = useState<string[]>(g.roles ?? []);
   const [filter, setFilter] = useState("");
   const [del, setDel] = useState(false);
   useEffect(() => setMembers(initial), [initial]);
   const idp = g.source === "idp";
+  // groups from `ferret apply` can only be changed with a token sending managed_by=file (409 otherwise)
+  const ro = g.managed_by === "file";
   const save = useMutation({
     mutationFn: async () => {
       if (!idp) await api.put(`${V1}/groups/${g.id}/members`, { user_ids: members });
@@ -107,26 +108,29 @@ function GroupDrawer({ g, onClose }: { g: Group; onClose: () => void }) {
       onClose={onClose}
       footer={
         <>
-          {!idp && (
+          {!idp && !ro && (
             <Button variant="ghost" icon="trash" onClick={() => setDel(true)}>
               {t("common.delete")}
             </Button>
           )}
           <span className="grow" />
-          <Button variant="primary" busy={save.isPending} onClick={() => save.mutate()}>
-            {t("common.save")}
-          </Button>
+          {!ro && (
+            <Button variant="primary" busy={save.isPending} onClick={() => save.mutate()}>
+              {t("common.save")}
+            </Button>
+          )}
         </>
       }
     >
       <Kv items={[[t("groups.source"), idp ? t("groups.fromIdp", { ref: g.idp_ref ?? "" }) : t("groups.local")]]} />
       {idp && <Notice icon="id">{t("groups.idpNote")}</Notice>}
+      {ro && <Notice icon="file">{t("groups.fileManaged")}</Notice>}
       {save.isError && <Notice tone="err">{isApiError(save.error) ? save.error.message : t("common.error")}</Notice>}
       <div className="stack">
         <div className="label">{t("users.roles")}</div>
         <div className={s.checks}>
           {["admin", "auditor"].map((r) => (
-            <Checkbox key={r} checked={roles.includes(r)} onChange={(v) => setRoles((x) => (v ? [...x, r] : x.filter((y) => y !== r)))}>
+            <Checkbox key={r} checked={roles.includes(r)} disabled={ro} onChange={(v) => setRoles((x) => (v ? [...x, r] : x.filter((y) => y !== r)))}>
               {t(`role.${r}`)}
             </Checkbox>
           ))}
@@ -141,7 +145,7 @@ function GroupDrawer({ g, onClose }: { g: Group; onClose: () => void }) {
             .filter((u) => !f || u.name.includes(f) || (u.email ?? "").includes(f))
             .filter((u) => !idp || members.includes(u.id))
             .map((u) => (
-              <Checkbox key={u.id} checked={members.includes(u.id)} disabled={idp} onChange={(v) => setMembers((x) => (v ? [...x, u.id] : x.filter((y) => y !== u.id)))}>
+              <Checkbox key={u.id} checked={members.includes(u.id)} disabled={idp || ro} onChange={(v) => setMembers((x) => (v ? [...x, u.id] : x.filter((y) => y !== u.id)))}>
                 <Who name={u.name}>
                   {u.name} {u.email && <span className="subtle small">{u.email}</span>}
                 </Who>

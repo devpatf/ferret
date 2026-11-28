@@ -211,6 +211,7 @@ function RecordingSearch() {
         {hits.isFetching && <span className="subtle small">{t("common.loading")}</span>}
         {hits.data && dq.length > 1 && <span className="subtle small">{t("sessions.hits", { n: hits.data.length })}</span>}
       </div>
+      {hits.isError && dq.length > 1 && <Notice tone={isApiError(hits.error, "forbidden") ? undefined : "err"} icon="lock">{isApiError(hits.error, "forbidden") ? t("session.recordingForbidden") : hits.error.message}</Notice>}
       {hits.data && hits.data.length > 0 && dq.length > 1 && (
         <div className={s.hits}>
           {hits.data.slice(0, 20).map((h, i) => (

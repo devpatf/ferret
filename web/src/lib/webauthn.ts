@@ -1,5 +1,5 @@
-// WebAuthn helpers: the server sends options as JSON (base64url for binary fields, either wrapped as
-// {public_key: …} / {publicKey: …} or bare); we convert them for navigator.credentials and serialize the
+// WebAuthn helpers: the server sends FlowOptions {public_key, flow_id}; public_key is the go-webauthn
+// options object ({publicKey: {…}}, base64url for binary fields); we convert them for navigator.credentials and serialize the
 // resulting credential back to the standard JSON form (PublicKeyCredential.toJSON()).
 
 export function b64urlToBuf(s: string): ArrayBuffer {
@@ -20,14 +20,15 @@ export function bufToB64url(b: ArrayBuffer | ArrayBufferView | null | undefined)
 
 type Json = Record<string, unknown>;
 
-function unwrap(o: Json): Json {
+function unwrap(x: object): Json {
+  const o = x as Json;
   const inner = (o.public_key ?? o.publicKey ?? o) as Json;
   return (inner.publicKey as Json | undefined) ?? inner;
 }
 
 const toBuf = (v: unknown) => (typeof v === "string" ? b64urlToBuf(v) : (v as ArrayBuffer));
 
-export function toRequestOptions(o: Json): PublicKeyCredentialRequestOptions {
+export function toRequestOptions(o: object): PublicKeyCredentialRequestOptions {
   const pk = unwrap(o);
   return {
     ...(pk as unknown as PublicKeyCredentialRequestOptions),
@@ -36,7 +37,7 @@ export function toRequestOptions(o: Json): PublicKeyCredentialRequestOptions {
   };
 }
 
-export function toCreationOptions(o: Json): PublicKeyCredentialCreationOptions {
+export function toCreationOptions(o: object): PublicKeyCredentialCreationOptions {
   const pk = unwrap(o);
   const user = pk.user as Json;
   return {
@@ -81,13 +82,13 @@ export function webauthnSupported(): boolean {
   return typeof window !== "undefined" && !!window.PublicKeyCredential && !!navigator.credentials;
 }
 
-export async function getAssertion(options: Json): Promise<Json> {
+export async function getAssertion(options: object): Promise<Json> {
   const cred = (await navigator.credentials.get({ publicKey: toRequestOptions(options) })) as PublicKeyCredential | null;
   if (!cred) throw new Error("no credential");
   return credentialToJSON(cred);
 }
 
-export async function createCredential(options: Json): Promise<Json> {
+export async function createCredential(options: object): Promise<Json> {
   const cred = (await navigator.credentials.create({ publicKey: toCreationOptions(options) })) as PublicKeyCredential | null;
   if (!cred) throw new Error("no credential");
   return credentialToJSON(cred);

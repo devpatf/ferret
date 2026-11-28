@@ -125,6 +125,14 @@ function UserDrawer({ u, provider, onClose }: { u: User; provider: string; onClo
       setConfirm(null);
     },
   });
+  const enable = useMutation({
+    mutationFn: () => api.post(`${V1}/users/${u.id}/enable`),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["users"] });
+      toast(t("users.enabledToast", { name: u.name }));
+    },
+    onError: (e) => toast(isApiError(e) ? e.message : t("common.error"), { icon: "x", tone: "err" }),
+  });
   const remove = useMutation({
     mutationFn: () => api.del(`${V1}/users/${u.id}`),
     onSuccess: () => {
@@ -145,6 +153,11 @@ function UserDrawer({ u, provider, onClose }: { u: User; provider: string; onClo
           {u.status === "active" && !self && (
             <Button variant="danger" icon="stop" onClick={() => setConfirm("disable")}>
               {t("users.disable")}
+            </Button>
+          )}
+          {u.status !== "active" && (
+            <Button icon="check" busy={enable.isPending} onClick={() => enable.mutate()}>
+              {t("users.enable")}
             </Button>
           )}
           {!self && u.source === "local" && (

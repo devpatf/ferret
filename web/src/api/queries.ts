@@ -41,7 +41,7 @@ export const q = {
       initialPageParam: "",
       getNextPageParam: (p) => p.next_cursor || undefined,
     }),
-  auditEvent: (seq: number) => queryOptions({ queryKey: ["audit-event", seq], queryFn: () => api.get<T.AuditEvent>(`${V}/audit/events/${seq}`), staleTime: Infinity }),
+  auditEvent: (seq: number) => queryOptions({ queryKey: ["audit-event", seq], queryFn: () => api.get<T.AuditEventDetail>(`${V}/audit/events/${seq}`), staleTime: Infinity }),
   integrity: () => queryOptions({ queryKey: ["integrity"], queryFn: () => api.get<T.IntegrityStatus>(`${V}/integrity`), refetchInterval: 60_000 }),
   checkpoints: () => queryOptions({ queryKey: ["checkpoints"], queryFn: async () => asList(await api.get<L<T.Checkpoint>>(`${V}/integrity/checkpoints`, { limit: 48 })) }),
   targets: () => queryOptions({ queryKey: ["targets"], queryFn: async () => asList(await api.get<L<T.Target>>(`${V}/targets`, { limit: 500 })) }),
