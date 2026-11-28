@@ -1,0 +1,1548 @@
+<title>Ferret Console</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Clickable prototype of the Ferret SSH bastion web UI">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: fixed sidebar + sticky top bar + content column; standalone pages (login, SSH confirm) centered on an ambient ground.
+   Palette: cool slate neutrals, one accent "Iris" for interaction, "Seal" brass reserved for signatures. */
+:root {
+  --bg: oklch(0.982 0.004 270);
+  --surface: oklch(1 0 0);
+  --surface-2: oklch(0.962 0.007 270);
+  --surface-3: oklch(0.935 0.009 270);
+  --line: oklch(0.905 0.008 270);
+  --line-strong: oklch(0.83 0.012 270);
+  --fg: oklch(0.23 0.02 270);
+  --fg-muted: oklch(0.48 0.018 270);
+  --fg-subtle: oklch(0.60 0.014 270);
+  --accent: oklch(0.51 0.17 268);
+  --accent-hover: oklch(0.46 0.17 268);
+  --accent-fg: oklch(0.99 0.005 270);
+  --seal: oklch(0.56 0.10 75);
+  --ok: oklch(0.53 0.13 155);
+  --warn: oklch(0.62 0.16 50);
+  --err: oklch(0.55 0.20 25);
+  --term-bg: oklch(0.205 0.016 270);
+  --term-fg: oklch(0.91 0.01 270);
+  --term-dim: oklch(0.64 0.02 270);
+  --term-accent: oklch(0.76 0.12 272);
+  --term-ok: oklch(0.78 0.14 155);
+  --term-warn: oklch(0.82 0.13 75);
+  --h0: oklch(0.60 0.14 25);  --h1: oklch(0.66 0.13 70);  --h2: oklch(0.62 0.13 130); --h3: oklch(0.60 0.11 175);
+  --h4: oklch(0.60 0.12 220); --h5: oklch(0.56 0.15 268); --h6: oklch(0.56 0.15 310); --h7: oklch(0.60 0.15 350);
+  --shadow: 0 1px 2px oklch(0.2 0.02 270 / 0.06), 0 12px 32px -8px oklch(0.2 0.03 270 / 0.18);
+  --scrim: oklch(0.2 0.02 270 / 0.35);
+  --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --ease: cubic-bezier(.2,.8,.2,1);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: oklch(0.165 0.014 270); --surface: oklch(0.205 0.016 270); --surface-2: oklch(0.245 0.018 270); --surface-3: oklch(0.28 0.02 270);
+    --line: oklch(0.30 0.018 270); --line-strong: oklch(0.38 0.02 270);
+    --fg: oklch(0.94 0.008 270); --fg-muted: oklch(0.72 0.014 270); --fg-subtle: oklch(0.60 0.014 270);
+    --accent: oklch(0.74 0.13 272); --accent-hover: oklch(0.79 0.12 272); --accent-fg: oklch(0.17 0.03 270);
+    --seal: oklch(0.80 0.10 82); --ok: oklch(0.76 0.14 155); --warn: oklch(0.78 0.15 58); --err: oklch(0.71 0.17 25);
+    --term-bg: oklch(0.125 0.012 270); --term-fg: oklch(0.90 0.01 270); --term-dim: oklch(0.60 0.02 270);
+    --term-accent: oklch(0.76 0.12 272); --term-ok: oklch(0.78 0.14 155); --term-warn: oklch(0.82 0.13 75);
+    --h0: oklch(0.70 0.14 25);  --h1: oklch(0.76 0.12 70);  --h2: oklch(0.72 0.13 130); --h3: oklch(0.72 0.10 175);
+    --h4: oklch(0.70 0.11 220); --h5: oklch(0.68 0.14 268); --h6: oklch(0.68 0.14 310); --h7: oklch(0.70 0.14 350);
+    --shadow: 0 1px 2px oklch(0 0 0 / 0.3), 0 16px 40px -8px oklch(0 0 0 / 0.55);
+    --scrim: oklch(0.08 0.01 270 / 0.6);
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: oklch(0.165 0.014 270); --surface: oklch(0.205 0.016 270); --surface-2: oklch(0.245 0.018 270); --surface-3: oklch(0.28 0.02 270);
+  --line: oklch(0.30 0.018 270); --line-strong: oklch(0.38 0.02 270);
+  --fg: oklch(0.94 0.008 270); --fg-muted: oklch(0.72 0.014 270); --fg-subtle: oklch(0.60 0.014 270);
+  --accent: oklch(0.74 0.13 272); --accent-hover: oklch(0.79 0.12 272); --accent-fg: oklch(0.17 0.03 270);
+  --seal: oklch(0.80 0.10 82); --ok: oklch(0.76 0.14 155); --warn: oklch(0.78 0.15 58); --err: oklch(0.71 0.17 25);
+  --term-bg: oklch(0.125 0.012 270); --term-fg: oklch(0.90 0.01 270); --term-dim: oklch(0.60 0.02 270);
+  --term-accent: oklch(0.76 0.12 272); --term-ok: oklch(0.78 0.14 155); --term-warn: oklch(0.82 0.13 75);
+  --h0: oklch(0.70 0.14 25);  --h1: oklch(0.76 0.12 70);  --h2: oklch(0.72 0.13 130); --h3: oklch(0.72 0.10 175);
+  --h4: oklch(0.70 0.11 220); --h5: oklch(0.68 0.14 268); --h6: oklch(0.68 0.14 310); --h7: oklch(0.70 0.14 350);
+  --shadow: 0 1px 2px oklch(0 0 0 / 0.3), 0 16px 40px -8px oklch(0 0 0 / 0.55);
+  --scrim: oklch(0.08 0.01 270 / 0.6);
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 400 14px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 30; background: var(--bg); }
+button, input, select { font: inherit; color: inherit; }
+code, .mono { font-family: var(--mono); font-size: .92em; }
+a { color: var(--accent); text-decoration: none; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+h1, h2, h3 { text-wrap: balance; margin: 0; }
+.num { font-variant-numeric: tabular-nums; }
+.muted { color: var(--fg-muted); }
+.subtle { color: var(--fg-subtle); }
+.label { font: 500 11.5px/1.3 var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--fg-subtle); }
+.ic { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---------- controls ---------- */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 34px; padding: 0 14px; border-radius: 6px;
+  border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg); font: 500 13.5px/1 var(--sans); cursor: pointer; white-space: nowrap;
+  transition: background-color .15s var(--ease), border-color .15s var(--ease), color .15s var(--ease), transform .12s var(--ease); }
+.btn:hover { background: var(--surface-2); }
+.btn:active { transform: translateY(1px); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+.btn.ghost { background: transparent; border-color: transparent; }
+.btn.ghost:hover { background: var(--surface-2); }
+.btn.danger { color: var(--err); }
+.btn.danger:hover { border-color: var(--err); background: color-mix(in oklab, var(--err) 8%, var(--surface)); }
+.btn.lg { height: 42px; padding: 0 18px; font-size: 14.5px; }
+.btn.sm { height: 28px; padding: 0 10px; font-size: 12.5px; gap: 6px; }
+.btn.icon { width: 34px; padding: 0; }
+.btn.sm.icon { width: 28px; }
+.btn[disabled] { opacity: .55; cursor: default; }
+.field { display: grid; gap: 6px; min-width: 0; }
+.field > span { font: 500 12.5px/1.2 var(--sans); color: var(--fg-muted); }
+.input { height: 36px; width: 100%; padding: 0 11px; border-radius: 6px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg); transition: border-color .15s var(--ease), box-shadow .15s var(--ease); }
+.input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 22%, transparent); }
+.input.mono { font-family: var(--mono); font-size: 13px; }
+.seg { display: inline-flex; padding: 2px; border-radius: 7px; background: var(--surface-2); border: 1px solid var(--line); }
+.seg button { border: 0; background: transparent; height: 28px; padding: 0 11px; border-radius: 5px; font: 500 12.5px/1 var(--sans); color: var(--fg-muted); cursor: pointer; transition: background-color .15s var(--ease), color .15s var(--ease); }
+.seg button[aria-pressed="true"] { background: var(--surface); color: var(--fg); box-shadow: 0 0 0 1px var(--line), 0 1px 2px oklch(0.2 0.02 270 / .08); }
+
+/* ---------- status & chips ---------- */
+.badge { --c: var(--fg-muted); display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px; border-radius: 999px; font: 500 12px/1 var(--sans);
+  white-space: nowrap; color: var(--c); background: color-mix(in oklab, var(--c) 12%, transparent); }
+.badge .ic { width: 13px; height: 13px; }
+.badge.ok { --c: var(--ok); } .badge.warn { --c: var(--warn); } .badge.err { --c: var(--err); } .badge.seal { --c: var(--seal); } .badge.accent { --c: var(--accent); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--c, var(--fg-subtle)); flex: none; display: inline-block; }
+.dot.live { --c: var(--err); animation: breathe 2.4s ease-in-out infinite; }
+.dot.ok { --c: var(--ok); } .dot.warn { --c: var(--warn); } .dot.err { --c: var(--err); }
+@keyframes breathe { 50% { opacity: .45; } }
+.tag { display: inline-flex; align-items: center; height: 22px; padding: 0 7px; border-radius: 4px; font: 400 12px/1 var(--mono); color: var(--fg-muted); background: var(--surface-2); border: 1px solid var(--line); white-space: nowrap; }
+.tag b { font-weight: 500; color: var(--fg); }
+.tags { display: flex; flex-wrap: wrap; gap: 5px; }
+.hash { display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 3px 0 7px; border-radius: 4px; border: 1px solid var(--line); background: var(--surface-2);
+  font: 400 12.5px/1 var(--mono); max-width: 100%; vertical-align: middle; min-width: 0; }
+.hash code { font-size: inherit; color: var(--fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: .01em; }
+.hash code b { color: var(--fg); font-weight: 500; }
+.hash .pre { font: 500 10.5px/1 var(--sans); letter-spacing: .05em; color: var(--fg-subtle); }
+.hbar { display: inline-flex; gap: 1px; flex: none; }
+.hbar i { width: 4px; height: 13px; border-radius: 1px; }
+.copy { position: relative; display: inline-grid; place-items: center; width: 22px; height: 22px; border: 0; border-radius: 4px; background: transparent; color: var(--fg-subtle); cursor: pointer; flex: none; }
+.copy:hover { background: var(--surface-3); color: var(--fg); }
+.copy .ic { width: 14px; height: 14px; grid-area: 1/1; transition: opacity .16s var(--ease), transform .16s var(--ease); }
+.copy .ic.chk { opacity: 0; transform: scale(.6); color: var(--ok); stroke-dasharray: 24; stroke-dashoffset: 24; }
+.copy.done .ic.cp { opacity: 0; transform: scale(.6); }
+.copy.done .ic.chk { opacity: 1; transform: none; stroke-dashoffset: 0; transition: opacity .12s, transform .16s var(--ease), stroke-dashoffset .22s var(--ease) .05s; }
+.cmd { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 4px 0 11px; border-radius: 6px; background: var(--surface-2); border: 1px solid var(--line); font: 400 12.5px/1 var(--mono); min-width: 0; }
+.cmd .p { color: var(--fg-subtle); user-select: none; }
+.cmd code { font-size: inherit; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.avatar { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; font: 600 11px/1 var(--sans); color: var(--accent-fg); background: var(--accent); flex: none; }
+.avatar.alt1 { background: var(--h3); } .avatar.alt2 { background: var(--h6); } .avatar.alt3 { background: var(--h1); } .avatar.alt4 { background: var(--h4); }
+.who { display: inline-flex; align-items: center; gap: 8px; }
+.links { display: inline-flex; gap: 3px; vertical-align: middle; }
+.links i { width: 8px; height: 3px; border-radius: 2px; background: currentColor; opacity: .3; animation: lk 1.1s var(--ease) infinite; }
+.links i:nth-child(2) { animation-delay: .15s; } .links i:nth-child(3) { animation-delay: .3s; }
+@keyframes lk { 30% { opacity: 1; } }
+
+/* ---------- surfaces ---------- */
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
+.card-h { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 16px; border-bottom: 1px solid var(--line); }
+.card-h h2 { font: 600 14.5px/1.3 var(--sans); }
+.card-b { padding: 16px; }
+.kv { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: 9px 18px; margin: 0; align-items: center; }
+.kv dt { color: var(--fg-muted); font-size: 13px; }
+.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.kv.kv4 { grid-template-columns: max-content minmax(0,1fr) max-content minmax(0,1fr); }
+.tbl-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th { font: 500 11.5px/1.2 var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--fg-subtle); text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+td { padding: 10px 14px; border-bottom: 1px solid var(--line); white-space: nowrap; vertical-align: middle; }
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr.click { cursor: pointer; transition: background-color .12s var(--ease); }
+tbody tr.click:hover { background: var(--surface-2); }
+
+/* ---------- app shell ---------- */
+.app { display: grid; grid-template-columns: 236px minmax(0,1fr); min-height: 100vh; }
+.side { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; gap: 18px; padding: 16px 12px 16px max(12px, env(safe-area-inset-left, 0px)); border-right: 1px solid var(--line); background: var(--bg); overflow-y: auto; z-index: 20; }
+.brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px; font: 600 17px/1 var(--sans); letter-spacing: -.01em; color: var(--fg); }
+.brand svg { width: 26px; height: 26px; color: var(--accent); }
+.brand small { font: 400 11px/1 var(--mono); color: var(--fg-subtle); margin-left: auto; }
+.nav { display: grid; gap: 2px; }
+.nav .label { padding: 10px 10px 6px; }
+.nav a, .nav button { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border-radius: 6px; color: var(--fg-muted); font: 500 13.5px/1 var(--sans); border: 0; background: transparent; cursor: pointer; text-align: left; width: 100%;
+  transition: background-color .12s var(--ease), color .12s var(--ease); position: relative; }
+.nav a:hover, .nav button:hover { background: var(--surface-2); color: var(--fg); }
+.nav a[aria-current="page"] { background: var(--surface); color: var(--fg); box-shadow: 0 0 0 1px var(--line); }
+.nav a[aria-current="page"] .ic { color: var(--accent); }
+.nav .count { margin-left: auto; font: 500 11.5px/1 var(--sans); padding: 3px 7px; border-radius: 99px; background: var(--surface-3); color: var(--fg); font-variant-numeric: tabular-nums; }
+.nav .count.warn { background: color-mix(in oklab, var(--warn) 18%, transparent); color: var(--warn); }
+.nav .state { margin-left: auto; }
+.side-foot { margin-top: auto; padding: 12px 10px 0; border-top: 1px solid var(--line); font-size: 12px; color: var(--fg-subtle); display: grid; gap: 4px; }
+.main { min-width: 0; display: flex; flex-direction: column; }
+.top { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 15; display: flex; align-items: center; gap: 12px; height: 58px;
+  padding-left: max(24px, env(safe-area-inset-left, 0px)); padding-right: max(24px, env(safe-area-inset-right, 0px));
+  background: color-mix(in oklab, var(--bg) 88%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+.top .crumb { font: 600 15px/1 var(--sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.top .crumb span { color: var(--fg-subtle); font-weight: 400; }
+.top .grow { flex: 1; }
+.search { display: flex; align-items: center; gap: 8px; height: 34px; width: min(280px, 30vw); padding: 0 8px 0 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--fg-subtle); font-size: 13px; cursor: text; }
+.search kbd { margin-left: auto; font: 500 11px/1 var(--mono); padding: 3px 5px; border-radius: 4px; border: 1px solid var(--line); color: var(--fg-muted); }
+.ipill { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 11px 0 9px; border-radius: 999px; font: 500 12.5px/1 var(--sans); white-space: nowrap;
+  color: var(--ok); background: color-mix(in oklab, var(--ok) 11%, transparent); border: 1px solid color-mix(in oklab, var(--ok) 30%, transparent); transition: color .2s, background-color .2s, border-color .2s; }
+.ipill code { color: var(--fg-muted); font-size: 12px; }
+.ipill.bad { color: var(--err); background: color-mix(in oklab, var(--err) 11%, transparent); border-color: color-mix(in oklab, var(--err) 35%, transparent); }
+.ipill .ic { width: 15px; height: 15px; }
+.rolechip { font: 500 11px/1 var(--sans); letter-spacing: .05em; text-transform: uppercase; padding: 4px 7px; border-radius: 4px; border: 1px solid var(--line-strong); color: var(--fg-muted); }
+.usermenu { position: relative; }
+.usermenu > button { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 6px 0 4px; border: 1px solid transparent; border-radius: 99px; background: transparent; cursor: pointer; }
+.usermenu > button:hover { background: var(--surface-2); }
+.menu { position: absolute; right: 0; top: calc(100% + 6px); width: 260px; padding: 6px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); z-index: 40;
+  transform-origin: top right; animation: pop .16s var(--ease); }
+@keyframes pop { from { opacity: 0; transform: scale(.97) translateY(-3px); } }
+.menu .mh { padding: 8px 10px 10px; border-bottom: 1px solid var(--line); margin-bottom: 6px; }
+.menu .mi { display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; cursor: pointer; color: var(--fg); font-size: 13.5px; text-align: left; }
+.menu .mi:hover { background: var(--surface-2); }
+.menu .seg { margin: 4px 10px 8px; display: flex; } .menu .seg button { flex: 1; }
+.alarm { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px max(24px, env(safe-area-inset-right, 0px)) 10px max(24px, env(safe-area-inset-left, 0px));
+  background: color-mix(in oklab, var(--err) 12%, var(--bg)); color: var(--err); border-bottom: 1px solid color-mix(in oklab, var(--err) 35%, transparent); font-weight: 500; animation: rise .3s var(--ease); }
+.alarm span { color: var(--fg); font-weight: 400; }
+.alarm a { margin-left: auto; font-weight: 600; color: var(--err); }
+.page { padding-block: 26px 64px; padding-left: max(24px, env(safe-area-inset-left, 0px)); padding-right: max(24px, env(safe-area-inset-right, 0px)); width: 100%; max-width: 1360px; }
+.view.enter { animation: rise .28s var(--ease); }
+@keyframes rise { from { opacity: 0; transform: translateY(4px); } }
+.ph { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 14px 24px; margin-bottom: 22px; }
+.ph h1 { font: 600 26px/1.15 var(--sans); letter-spacing: -.015em; }
+.ph p { margin: 6px 0 0; color: var(--fg-muted); max-width: 70ch; }
+.ph .acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.sec-h { display: flex; align-items: center; gap: 10px; margin: 28px 0 12px; }
+.sec-h h2 { font: 600 15px/1.2 var(--sans); }
+.scrim { position: fixed; inset: 0; background: var(--scrim); z-index: 19; animation: fade .2s var(--ease); }
+@keyframes fade { from { opacity: 0; } }
+.menubtn { display: none; }
+.ro-note { display: none; }
+body[data-role="auditor"] .admin-only, body[data-role="user"] .admin-only, body[data-role="user"] .staff-only { display: none !important; }
+body[data-role="auditor"] .ro-note { display: inline-flex; }
+
+/* ---------- standalone pages ---------- */
+.std { min-height: 100vh; position: relative; overflow: hidden; display: flex; flex-direction: column; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 22px 40px; }
+.std-top { display: flex; align-items: center; gap: 12px; max-width: 1100px; width: 100%; margin: 0 auto; position: relative; z-index: 1; }
+.std-top .brand { padding-left: 0; }
+.std-top .grow { flex: 1; }
+.ambient { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; color: var(--line-strong); }
+.ambient .burrow { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-dasharray: 7 6; opacity: .75; }
+.ambient .chamber { fill: none; stroke: currentColor; stroke-width: 1.4; opacity: .7; }
+.ambient .trail { fill: none; stroke: var(--accent); stroke-width: 2.4; stroke-linecap: round; stroke-dasharray: 46 1000; stroke-dashoffset: 1046; opacity: .7; animation: trail 16s linear infinite; }
+.ambient .trail.t2 { animation-duration: 22s; animation-delay: -9s; opacity: .45; }
+.ambient .trail.t3 { animation-duration: 19s; animation-delay: -4s; opacity: .35; }
+@keyframes trail { to { stroke-dashoffset: 0; } }
+.login-wrap { flex: 1; display: grid; place-items: center; position: relative; z-index: 1; padding-block: 28px; }
+.login { width: min(410px, 100%); padding: 30px 28px 26px; background: color-mix(in oklab, var(--surface) 94%, transparent); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); backdrop-filter: blur(6px); }
+.login .mark { width: 44px; height: 44px; color: var(--accent); }
+.login h1 { font: 600 23px/1.2 var(--sans); letter-spacing: -.015em; margin: 16px 0 4px; }
+.login .host { font: 400 13px/1.4 var(--mono); color: var(--fg-muted); }
+.login .stack { display: grid; gap: 10px; margin-top: 22px; }
+.login .btn.lg { width: 100%; justify-content: flex-start; }
+.login .btn.lg .hint { margin-left: auto; font: 400 12px/1 var(--sans); opacity: .75; }
+.or { display: flex; align-items: center; gap: 12px; margin: 18px 0 14px; color: var(--fg-subtle); font-size: 12px; }
+.or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.login form { display: grid; gap: 12px; }
+.login-foot { text-align: center; color: var(--fg-subtle); font-size: 12.5px; max-width: 46ch; margin: 18px auto 0; text-wrap: balance; }
+.login.out { animation: gather .5s var(--ease) forwards; }
+@keyframes gather { to { opacity: 0; transform: scale(.98) translateY(-6px); } }
+
+.confirm-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr); gap: 22px; max-width: 1100px; width: 100%; margin: 34px auto 0; position: relative; z-index: 1; align-items: start; }
+.confirm { padding: 26px; }
+.confirm h1 { font: 600 24px/1.2 var(--sans); letter-spacing: -.015em; margin: 8px 0 8px; }
+.confirm h1 code { font-size: .9em; font-weight: 500; }
+.confirm > p { color: var(--fg-muted); margin: 0 0 22px; max-width: 58ch; }
+.codebox { padding: 18px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--line); margin-bottom: 20px; }
+.tiles { display: flex; align-items: center; gap: 6px; margin-top: 12px; flex-wrap: wrap; }
+.tiles b { display: grid; place-items: center; width: 44px; height: 54px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line-strong); font: 500 26px/1 var(--mono); color: var(--fg); animation: tile .38s var(--ease) both; }
+.tiles i { width: 12px; height: 2px; background: var(--fg-subtle); margin: 0 4px; }
+@keyframes tile { from { opacity: 0; transform: translateY(6px) scale(.96); } }
+.expires { margin-top: 12px; font-size: 12.5px; color: var(--fg-muted); display: flex; align-items: center; gap: 8px; }
+.expires .bar { flex: 1; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.expires .bar i { display: block; height: 100%; background: var(--accent); transform-origin: left; }
+.confirm .kv { margin-bottom: 22px; }
+.confirm .acts { display: flex; gap: 10px; flex-wrap: wrap; }
+.fine { font-size: 12.5px; color: var(--fg-subtle); margin: 12px 0 0; }
+.term-mock { border-radius: 12px; overflow: hidden; border: 1px solid var(--line); box-shadow: var(--shadow); }
+.term-bar { display: flex; align-items: center; gap: 7px; height: 34px; padding: 0 12px; background: color-mix(in oklab, var(--term-bg) 88%, var(--term-fg)); color: var(--term-dim); font: 400 12px/1 var(--mono); }
+.term-bar i { width: 10px; height: 10px; border-radius: 50%; background: color-mix(in oklab, var(--term-fg) 22%, transparent); }
+.term-bar span { margin-left: 8px; }
+.term { margin: 0; padding: 16px 18px; background: var(--term-bg); color: var(--term-fg); font: 400 13px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; min-height: 260px; }
+.term .d { color: var(--term-dim); } .term .a { color: var(--term-accent); } .term .g { color: var(--term-ok); } .term .y { color: var(--term-warn); } .term .p { color: var(--term-ok); }
+.term .cur { display: inline-block; width: .6em; height: 1.15em; vertical-align: text-bottom; background: var(--term-fg); animation: blink 1.1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+.term .new { animation: rise .3s var(--ease); display: inline; }
+
+/* explain path */
+.xpath { list-style: none; margin: 0; padding: 0; display: grid; }
+.xpath li { display: grid; grid-template-columns: 28px minmax(0,1fr); gap: 12px; position: relative; padding-bottom: 16px; }
+.xpath li:not(:last-child)::before { content: ""; position: absolute; left: 13px; top: 28px; bottom: 2px; width: 2px; background: repeating-linear-gradient(to bottom, var(--line-strong) 0 5px, transparent 5px 9px); }
+.xpath .si { --c: var(--fg-subtle); width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; color: var(--c); background: color-mix(in oklab, var(--c) 13%, var(--surface)); border: 1px solid color-mix(in oklab, var(--c) 40%, transparent); }
+.xpath .si .ic { width: 14px; height: 14px; stroke-width: 2.2; }
+.xpath .ok .si { --c: var(--ok); } .xpath .fail .si { --c: var(--err); } .xpath .warn .si { --c: var(--warn); } .xpath .skip .si { --c: var(--fg-subtle); }
+.xpath .skip { opacity: .55; }
+.xpath h4 { margin: 4px 0 2px; font: 600 13.5px/1.3 var(--sans); }
+.xpath p { margin: 0; color: var(--fg-muted); font-size: 13px; }
+.xpath ul { margin: 6px 0 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 13px; color: var(--fg-muted); }
+.xpath ul li { display: flex; gap: 8px; padding: 0; align-items: baseline; }
+.xpath ul li::before { display: none; }
+.xpath ul .dot { transform: translateY(-1px); }
+.xpath > li.in { animation: rise .3s var(--ease) both; }
+
+/* ---------- targets ---------- */
+.toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+.toolbar .input { width: 260px; max-width: 100%; }
+.tlist { display: grid; gap: 10px; }
+.tg { display: grid; grid-template-columns: minmax(180px, 1.1fr) minmax(150px, 1fr) auto minmax(260px, 1.6fr) auto; gap: 16px; align-items: center; padding: 14px 16px; }
+.tg .nm { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.tg .nm .sv { width: 34px; height: 34px; border-radius: 8px; display: grid; place-items: center; background: var(--surface-2); border: 1px solid var(--line); color: var(--fg-muted); flex: none; }
+.tg .nm b { font: 600 14.5px/1.2 var(--mono); display: block; }
+.tg .nm small { font: 400 12px/1.4 var(--mono); color: var(--fg-subtle); }
+.tg .acts { display: flex; gap: 6px; justify-content: flex-end; }
+.tg select.input { width: auto; height: 34px; font: 400 13px var(--mono); padding-right: 6px; }
+.tg.locked .cmd { opacity: .55; }
+.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(460px, 100%); background: var(--surface); border-left: 1px solid var(--line); box-shadow: var(--shadow); z-index: 25; display: flex; flex-direction: column;
+  animation: slide .26s var(--ease); padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); padding-right: env(safe-area-inset-right, 0px); }
+@keyframes slide { from { transform: translateX(24px); opacity: 0; } }
+.drawer-h { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.drawer-h h2 { font: 600 16px/1.2 var(--sans); flex: 1; min-width: 0; }
+.drawer-b { padding: 18px 18px 32px; overflow-y: auto; display: grid; gap: 20px; align-content: start; }
+.randomart { margin: 0; padding: 12px 14px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--line); font: 400 12.5px/1.25 var(--mono); color: var(--fg); width: max-content; max-width: 100%; overflow-x: auto; }
+
+/* ---------- sessions ---------- */
+.live-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.live { padding: 14px 16px; display: grid; gap: 12px; }
+.live .row1 { display: flex; align-items: center; gap: 10px; }
+.live .row1 code { font-weight: 500; font-size: 14px; }
+.live .dur { margin-left: auto; font: 500 14px/1 var(--mono); font-variant-numeric: tabular-nums; }
+.live .meta { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12.5px; color: var(--fg-muted); }
+.live .acts { display: flex; gap: 6px; }
+.live.ended { opacity: .6; }
+.rec { display: inline-flex; align-items: center; gap: 6px; font: 600 10.5px/1 var(--sans); letter-spacing: .08em; color: var(--err); }
+.chips { display: flex; gap: 4px; flex-wrap: wrap; }
+.chn { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 6px; border-radius: 4px; font: 500 11px/1 var(--sans); color: var(--fg-muted); background: var(--surface-2); border: 1px solid var(--line); }
+.chn .ic { width: 12px; height: 12px; }
+
+/* player */
+.player-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
+.player { border-radius: 12px; overflow: hidden; border: 1px solid var(--line); background: var(--term-bg); }
+.player .term { height: 420px; overflow-y: auto; min-height: 0; border-radius: 0; }
+.ctrl { display: flex; align-items: center; gap: 10px; padding: 10px 14px 12px; background: color-mix(in oklab, var(--term-bg) 90%, var(--term-fg)); color: var(--term-fg); flex-wrap: wrap; }
+.ctrl .pbtn { width: 34px; height: 34px; border-radius: 50%; border: 0; display: grid; place-items: center; background: var(--term-fg); color: var(--term-bg); cursor: pointer; flex: none; }
+.ctrl .pbtn .ic { width: 15px; height: 15px; }
+.ctrl .time { font: 400 12.5px/1 var(--mono); color: var(--term-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ctrl .time b { color: var(--term-fg); font-weight: 500; }
+.track { position: relative; flex: 1 1 260px; height: 30px; cursor: pointer; min-width: 0; }
+.track .rail { position: absolute; left: 0; right: 0; top: 13px; height: 4px; border-radius: 2px; background: color-mix(in oklab, var(--term-fg) 18%, transparent); overflow: hidden; }
+.track .fill { position: absolute; inset: 0; background: var(--term-accent); transform-origin: left; transform: scaleX(0); }
+.track .head { position: absolute; top: 9px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; background: var(--term-fg); box-shadow: 0 0 0 3px color-mix(in oklab, var(--term-accent) 45%, transparent); left: 0; }
+.track .mk { position: absolute; top: 0; width: 18px; height: 10px; margin-left: -9px; border: 0; padding: 0; background: transparent; cursor: pointer; }
+.track .mk::after { content: ""; position: absolute; left: 6px; top: 1px; width: 6px; height: 6px; border-radius: 1px; transform: rotate(45deg); background: var(--c, var(--term-warn)); transition: transform .2s var(--ease); }
+.track .mk.hit::after { animation: mkhit .6s var(--ease); }
+@keyframes mkhit { 40% { transform: rotate(45deg) scale(1.9); } }
+.speed { display: inline-flex; gap: 2px; }
+.speed button { border: 0; height: 26px; padding: 0 8px; border-radius: 5px; background: transparent; color: var(--term-dim); font: 500 12px/1 var(--mono); cursor: pointer; }
+.speed button[aria-pressed="true"] { background: color-mix(in oklab, var(--term-fg) 14%, transparent); color: var(--term-fg); }
+.evlist { list-style: none; margin: 0; padding: 6px; display: grid; gap: 2px; }
+.evlist button { display: grid; grid-template-columns: 44px 18px minmax(0,1fr); align-items: start; gap: 8px; width: 100%; padding: 8px; border: 0; border-radius: 6px; background: transparent; text-align: left; cursor: pointer; font-size: 13px; }
+.evlist button:hover { background: var(--surface-2); }
+.evlist button.cur { background: color-mix(in oklab, var(--accent) 10%, transparent); }
+.evlist .t { font: 400 12px/1.5 var(--mono); color: var(--fg-subtle); font-variant-numeric: tabular-nums; }
+.evlist .ic { margin-top: 2px; color: var(--c, var(--fg-muted)); }
+.evlist small { display: block; color: var(--fg-muted); font: 400 12px/1.4 var(--mono); overflow-wrap: anywhere; }
+.side-stack { display: grid; gap: 16px; min-width: 0; }
+
+/* ---------- audit ---------- */
+.audit-grid { display: grid; grid-template-columns: minmax(0,1fr) 420px; gap: 16px; align-items: start; }
+.filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.fchip { height: 30px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg-muted); font: 500 12.5px/1 var(--sans); cursor: pointer; display: inline-flex; align-items: center; gap: 7px; transition: background-color .15s var(--ease), color .15s var(--ease), border-color .15s var(--ease); }
+.fchip[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+.fchip .dot { width: 7px; height: 7px; }
+.stream { overflow: hidden; }
+.stream-h { display: flex; align-items: center; gap: 10px; padding: 11px 16px; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--fg-muted); }
+.stream-h .grow { flex: 1; }
+.ev { display: grid; grid-template-columns: 30px 72px 64px minmax(0,1fr) 120px; align-items: center; gap: 12px; height: 50px; padding: 0 16px 0 8px; border-bottom: 1px solid var(--line); cursor: pointer; font-variant-numeric: tabular-nums; transition: background-color .12s var(--ease); }
+.ev:last-child { border-bottom: 0; }
+.ev:hover { background: var(--surface-2); }
+.ev[aria-selected="true"] { background: color-mix(in oklab, var(--accent) 9%, transparent); }
+.ev .node { position: relative; height: 100%; display: grid; place-items: center; }
+.ev .node::before { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: repeating-linear-gradient(to bottom, var(--line-strong) 0 6px, transparent 6px 9px); }
+.ev:first-child .node::before { top: 50%; }
+.ev .node i { position: relative; width: 11px; height: 11px; border-radius: 50%; background: var(--surface); border: 2px solid var(--c, var(--fg-subtle)); }
+.ev .node .ic { position: relative; width: 18px; height: 18px; color: var(--seal); background: var(--surface); border-radius: 50%; stroke-width: 1.5; }
+.ev .seq { font: 500 12.5px/1 var(--mono); color: var(--fg); }
+.ev .ts { font: 400 12px/1 var(--mono); color: var(--fg-subtle); }
+.ev .what { min-width: 0; display: flex; align-items: baseline; gap: 10px; white-space: nowrap; overflow: hidden; }
+.ev .what code { font: 500 12.5px/1 var(--mono); color: var(--c2, var(--fg)); flex: none; }
+.ev .what span { color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+.ev .act { justify-self: end; font-size: 12.5px; color: var(--fg-muted); white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
+.ev.new { animation: evIn .45s var(--ease); }
+.ev.new .node i { animation: snap .55s var(--ease) .12s both; }
+.ev.new + .ev .node::before { transform-origin: top; animation: draw .45s var(--ease); }
+@keyframes evIn { from { opacity: 0; transform: translateY(-6px); } }
+@keyframes snap { 0% { transform: scale(.3); } 60% { transform: scale(1.3); } 100% { transform: scale(1); } }
+@keyframes draw { from { transform: scaleY(0); } }
+.detail { position: sticky; top: calc(58px + 16px + env(safe-area-inset-top, 0px)); max-height: calc(100vh - 100px); overflow-y: auto; }
+.detail .card-b { display: grid; gap: 18px; }
+.json { margin: 0; padding: 12px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--line); font: 400 12px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg-muted); max-height: 240px; overflow-y: auto; }
+.json .k { color: var(--accent); } .json .s { color: var(--fg); }
+.chainpos { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 8px 12px; align-items: center; }
+.chainpos .lk { width: 22px; display: grid; justify-items: center; color: var(--fg-subtle); }
+.chainpos .lk .ic { width: 16px; height: 16px; }
+.chainpos .lk.me .ic { color: var(--accent); }
+.chainpos .lab { display: grid; gap: 4px; min-width: 0; }
+.chainpos .lab small { color: var(--fg-subtle); font-size: 12px; }
+.chainpos .lab .hash { justify-self: start; }
+
+/* ---------- integrity ---------- */
+.hero { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 22px; align-items: center; padding: 24px; position: relative; overflow: hidden; }
+.hero .emblem { width: 92px; height: 92px; position: relative; display: grid; place-items: center; color: var(--ok); }
+.hero .emblem svg.ring { position: absolute; inset: 0; width: 100%; height: 100%; }
+.hero .emblem .ic { width: 40px; height: 40px; stroke-width: 1.6; }
+.hero h1 { font: 600 30px/1.1 var(--sans); letter-spacing: -.02em; }
+.hero p { margin: 8px 0 0; color: var(--fg-muted); max-width: 72ch; }
+.hero.bad .emblem { color: var(--err); }
+.hero.bad { border-color: color-mix(in oklab, var(--err) 45%, transparent); background: color-mix(in oklab, var(--err) 5%, var(--surface)); }
+.facts { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 12px; margin-top: 12px; }
+.fact { padding: 14px 16px; display: grid; gap: 8px; align-content: start; }
+.fact .v { font: 600 20px/1.15 var(--sans); font-variant-numeric: tabular-nums; letter-spacing: -.01em; display: flex; align-items: center; gap: 8px; }
+.fact .v > .ic { width: 20px; height: 20px; color: var(--seal); }
+.fact small { color: var(--fg-muted); font-size: 12.5px; }
+.fact .hash { justify-self: start; }
+.epoch { display: flex; align-items: center; gap: 12px; }
+.epoch svg { width: 40px; height: 40px; transform: rotate(-90deg); flex: none; }
+.epoch circle { fill: none; stroke-width: 3.5; }
+.epoch .bgc { stroke: var(--line); }
+.epoch .fgc { stroke: var(--seal); stroke-linecap: round; transition: stroke-dashoffset 1s linear; }
+.strip-card .card-b { display: grid; gap: 12px; }
+.strip { display: grid; grid-template-columns: repeat(49, minmax(0,1fr)); gap: 3px; }
+.seg-c { height: 30px; border-radius: 3px; background: var(--surface-2); border: 1px solid var(--line); transition: background-color .25s var(--ease), border-color .25s var(--ease), transform .25s var(--ease); position: relative; }
+.seg-c.ok { background: color-mix(in oklab, var(--ok) 20%, var(--surface)); border-color: color-mix(in oklab, var(--ok) 42%, transparent); }
+.seg-c.scan { transform: scaleY(1.18); background: color-mix(in oklab, var(--ok) 45%, var(--surface)); }
+.seg-c.bad { background: color-mix(in oklab, var(--err) 26%, var(--surface)); border-color: var(--err); }
+.seg-c.after { background: color-mix(in oklab, var(--warn) 12%, var(--surface)); border-color: color-mix(in oklab, var(--warn) 35%, transparent); }
+.seg-c.pend { background: transparent; border-style: dashed; border-color: var(--line-strong); }
+.seg-c.stamp::after { content: ""; position: absolute; left: 50%; top: 50%; width: 10px; height: 10px; margin: -5px; border-radius: 50%; border: 1.5px solid var(--seal); animation: stamp .6s var(--ease) forwards; }
+@keyframes stamp { from { transform: scale(.4); opacity: 1; } to { transform: scale(2.4); opacity: 0; } }
+.strip-axis { display: flex; justify-content: space-between; gap: 12px; font: 400 12px/1.3 var(--mono); color: var(--fg-subtle); flex-wrap: wrap; }
+.strip-axis b { color: var(--seal); font-weight: 500; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12.5px; color: var(--fg-muted); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { width: 12px; height: 12px; border-radius: 3px; border: 1px solid var(--line); }
+.sinks { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 12px; }
+.sink { padding: 16px; display: grid; gap: 12px; align-content: start; }
+.sink .sh { display: flex; align-items: center; gap: 10px; }
+.sink .sh h3 { font: 600 14px/1.2 var(--sans); flex: 1; }
+.sink .kv { font-size: 13px; gap: 6px 14px; }
+.ticks { display: grid; grid-template-columns: repeat(40, minmax(0,1fr)); gap: 2px; height: 18px; }
+.ticks i { border-radius: 1px; background: color-mix(in oklab, var(--ok) 55%, transparent); }
+.ticks i.w { background: var(--warn); } .ticks i.e { background: var(--err); } .ticks i.n { background: var(--line); }
+.break { display: grid; gap: 14px; }
+.break .cmp { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: 8px 14px; align-items: center; font-size: 13px; }
+.two { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 12px; }
+
+/* ---------- policies ---------- */
+.pol-grid { display: grid; grid-template-columns: minmax(0, .95fr) minmax(0, 1.05fr); gap: 16px; align-items: start; }
+.rules { display: grid; gap: 10px; }
+.rule { padding: 14px 16px; display: grid; gap: 10px; transition: border-color .2s var(--ease), box-shadow .2s var(--ease); }
+.rule.hl { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 14%, transparent); }
+.rule .rh { display: flex; align-items: center; gap: 10px; }
+.rule .rh code { font-weight: 500; font-size: 13.5px; flex: 1; }
+.rule .sent { font-size: 13.5px; line-height: 1.9; color: var(--fg-muted); }
+.rule .sent .tag { vertical-align: 1px; }
+.sim-form { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 12px; }
+.presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.decision { --c: var(--ok); display: flex; align-items: flex-start; gap: 14px; padding: 16px; border-radius: 10px; border: 1px solid color-mix(in oklab, var(--c) 40%, transparent); background: color-mix(in oklab, var(--c) 8%, var(--surface)); animation: rise .3s var(--ease) both; }
+.decision.deny { --c: var(--err); } .decision.wait { --c: var(--warn); }
+.decision .ic { width: 22px; height: 22px; color: var(--c); stroke-width: 2.2; margin-top: 2px; }
+.decision h3 { font: 600 16px/1.3 var(--sans); color: var(--c); }
+.decision p { margin: 4px 0 0; color: var(--fg-muted); font-size: 13px; }
+
+/* ---------- requests ---------- */
+.req { padding: 18px; display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 16px; align-items: start; }
+.req h3 { font: 600 15px/1.3 var(--sans); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.req blockquote { margin: 10px 0 0; padding: 8px 12px; border-left: 2px solid var(--line-strong); color: var(--fg); background: var(--surface-2); border-radius: 0 6px 6px 0; font-size: 13.5px; }
+.req .meta { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 10px; font-size: 12.5px; color: var(--fg-muted); }
+.req .acts { display: grid; gap: 8px; justify-items: stretch; min-width: 160px; }
+.req.done { grid-template-columns: 1fr; animation: rise .3s var(--ease); }
+
+/* ---------- web terminal ---------- */
+.wt { border-radius: 12px; overflow: hidden; border: 1px solid var(--line); display: flex; flex-direction: column; }
+.wt-bar { display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 14px; background: color-mix(in oklab, var(--term-bg) 88%, var(--term-fg)); color: var(--term-fg); flex-wrap: wrap; }
+.wt-bar code { font-size: 13px; }
+.wt-bar .sp { flex: 1; }
+.wt-bar .pill { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border-radius: 99px; font: 500 12px/1 var(--sans); color: var(--term-dim); background: color-mix(in oklab, var(--term-fg) 8%, transparent); white-space: nowrap; }
+.wt-bar .btn { background: transparent; color: var(--term-fg); border-color: color-mix(in oklab, var(--term-fg) 22%, transparent); }
+.wt-bar .btn:hover { background: color-mix(in oklab, var(--term-fg) 10%, transparent); }
+.wt .term { min-height: 440px; outline: none; }
+
+/* ---------- prototype switcher & toast ---------- */
+.proto { position: fixed; right: calc(16px + env(safe-area-inset-right, 0px)); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); z-index: 50; }
+.proto > button { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; border-radius: 99px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg); box-shadow: var(--shadow); font: 500 12.5px/1 var(--sans); cursor: pointer; }
+.proto .menu { top: auto; bottom: calc(100% + 8px); transform-origin: bottom right; width: 240px; }
+.proto .menu a { display: flex; gap: 10px; align-items: center; height: 32px; padding: 0 10px; border-radius: 6px; color: var(--fg); font-size: 13.5px; }
+.proto .menu a:hover { background: var(--surface-2); }
+.proto .menu a small { margin-left: auto; color: var(--fg-subtle); font: 400 11px/1 var(--mono); }
+.toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: 10px; max-width: calc(100vw - 32px);
+  padding: 10px 16px; border-radius: 8px; background: var(--fg); color: var(--bg); font-size: 13.5px; box-shadow: var(--shadow); animation: toast .22s var(--ease); }
+.toast .ic { color: var(--bg); }
+@keyframes toast { from { opacity: 0; transform: translate(-50%, 6px); } }
+
+/* ---------- responsive ---------- */
+@media (max-width: 1180px) {
+  .audit-grid { grid-template-columns: minmax(0,1fr); }
+  .detail { position: fixed; top: 0; right: 0; bottom: 0; width: min(460px, 100%); max-height: none; z-index: 25; border-radius: 0; box-shadow: var(--shadow); animation: slide .26s var(--ease);
+    padding-top: env(safe-area-inset-top, 0px); padding-right: env(safe-area-inset-right, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
+  .detail.closed { display: none; }
+  .player-grid, .pol-grid { grid-template-columns: minmax(0,1fr); }
+  .facts { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .sinks { grid-template-columns: minmax(0,1fr); }
+  .tg { grid-template-columns: minmax(0,1fr) auto; }
+  .tg .tags { grid-column: 1 / -1; grid-row: 2; }
+  .tg .lsel { grid-row: 3; }
+  .tg .cmd { grid-column: 1 / -1; grid-row: 4; }
+  .tg .acts { grid-column: 2; grid-row: 1; }
+}
+@media (min-width: 1181px) { .detail .close-d { display: none; } }
+@media (max-width: 900px) {
+  .app { grid-template-columns: minmax(0,1fr); }
+  .side { position: fixed; left: 0; top: 0; bottom: 0; width: 264px; transform: translateX(-102%); transition: transform .26s var(--ease); box-shadow: var(--shadow); padding-top: calc(16px + env(safe-area-inset-top, 0px)); }
+  .side.open { transform: none; }
+  .menubtn { display: inline-flex; }
+  .search { display: none; }
+  .confirm-grid { grid-template-columns: minmax(0,1fr); margin-top: 20px; }
+  .two { grid-template-columns: minmax(0,1fr); }
+  .kv.kv4 { grid-template-columns: max-content minmax(0,1fr); }
+  .strip { grid-template-columns: repeat(25, minmax(0,1fr)); }
+  .strip .seg-c:nth-child(-n+24) { display: none; }
+}
+@media (max-width: 640px) {
+  .top { gap: 8px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  .page { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 20px 80px; }
+  .alarm { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  .ipill .txt, .rolechip, .usermenu .uname { display: none; }
+  .ph h1 { font-size: 22px; }
+  .ev { grid-template-columns: 26px 62px minmax(0,1fr); padding-right: 12px; }
+  .ev .ts, .ev .act { display: none; }
+  .hero { grid-template-columns: minmax(0,1fr); padding: 18px; }
+  .hero .emblem { width: 68px; height: 68px; }
+  .hero h1 { font-size: 24px; }
+  .facts { grid-template-columns: minmax(0,1fr); }
+  .sim-form { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
+  .req { grid-template-columns: minmax(0,1fr); }
+  .req .acts { grid-template-columns: 1fr 1fr; min-width: 0; }
+  .player .term { height: 320px; font-size: 12px; }
+  .tiles b { width: 38px; height: 48px; font-size: 22px; }
+  .confirm { padding: 20px; }
+  .login { padding: 24px 20px 22px; }
+  .kv, .kv.kv4 { grid-template-columns: minmax(0,1fr); gap: 2px 0; }
+  .kv dd { margin-bottom: 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; animation-delay: 0s !important; transition-duration: .01ms !important; }
+  .ambient .trail { display: none; }
+  .view.enter { animation: fade .2s linear !important; animation-duration: .2s !important; }
+}
+</style>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="logo" viewBox="0 0 32 32">
+    <path d="M3 8.5c5.6 0 8.2 2.6 10.2 6s4.2 6 8.8 6" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-dasharray="4.4 3.1"/>
+    <circle cx="24.2" cy="20.3" r="5.9" fill="none" stroke="currentColor" stroke-width="2.2"/>
+    <circle cx="24.2" cy="20.3" r="1.7" fill="currentColor"/>
+  </symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.2 4.2L19 7"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+  <symbol id="i-bang" viewBox="0 0 24 24"><path d="M12 6v7.5M12 17.5v.5"/></symbol>
+  <symbol id="i-dash" viewBox="0 0 24 24"><path d="M7 12h10"/></symbol>
+  <symbol id="i-term" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M7 9.5l3 2.5-3 2.5M12.5 15H17"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8.5 5.5v13M15.5 5.5v13" stroke-width="3"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1"/><path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/></symbol>
+  <symbol id="i-broken" viewBox="0 0 24 24"><path d="M15.5 13.5l3-3a4 4 0 0 0-5.66-5.66l-1.5 1.5"/><path d="M8.5 10.5l-3 3a4 4 0 0 0 5.66 5.66l1.5-1.5"/><path d="M8 3v2.5M3 8h2.5M16 21v-2.5M21 16h-2.5"/></symbol>
+  <symbol id="i-seal" viewBox="0 0 24 24"></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l2.5 2.5M14 9l2 2"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5M5 19.5h14"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/><path d="M8 7.5h.01M8 16.5h.01"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7.5 3v5.5c0 4.6-3.1 8.2-7.5 9.5-4.4-1.3-7.5-4.9-7.5-9.5V6z"/></symbol>
+  <symbol id="i-passkey" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.3 2.7-6 6-6 1.3 0 2.5.4 3.5 1.1"/><circle cx="17.5" cy="14.5" r="2.5"/><path d="M17.5 17v4.5M17.5 19.5h1.8"/></symbol>
+  <symbol id="i-sso" viewBox="0 0 24 24"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"/><path d="M10 16l4-4-4-4M14 12H4"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+  <symbol id="i-fwd" viewBox="0 0 24 24"><path d="M4 8h11M12 4.5L15.5 8 12 11.5M20 16H9M12 12.5L8.5 16l3.5 3.5"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 19.5c0-3.3 2.9-5.5 6.5-5.5s6.5 2.2 6.5 5.5"/><path d="M16 5.2a3.4 3.4 0 0 1 0 6.6M18.5 14.3c1.8.7 3 2.4 3 4.7"/></symbol>
+  <symbol id="i-id" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="11" r="2.3"/><path d="M5.8 16c.5-1.5 1.8-2.4 3.2-2.4s2.7.9 3.2 2.4M15 10h3.5M15 13.5h3.5"/></symbol>
+  <symbol id="i-rules" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M21.2 12h-2.4M5.2 12H2.8M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7M18.5 18.5l-1.7-1.7M7.2 7.2L5.5 5.5"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M3.5 13.5l2.6-7.3A1.8 1.8 0 0 1 7.8 5h8.4a1.8 1.8 0 0 1 1.7 1.2l2.6 7.3V18a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18z"/><path d="M3.5 13.5H8l1.5 2.5h5l1.5-2.5h4.5"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6.5h12M8 12h12M8 17.5h12M4 6.5h.01M4 12h.01M4 17.5h.01"/></symbol>
+  <symbol id="i-rec" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.5" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3.5H7A1.5 1.5 0 0 0 5.5 5v14A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3.5V8h4.5"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3.5l8.5 4.5-8.5 4.5L3.5 8z"/><path d="M3.5 12.5L12 17l8.5-4.5M3.5 16.5L12 21l8.5-4.5"/></symbol>
+</svg>
+
+<!-- ============ LOGIN ============ -->
+<div class="std" id="v-login" data-std hidden>
+  <svg class="ambient" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <path class="burrow" d="M-40 170 C 180 120, 300 260, 470 250 S 720 120, 860 210 S 1080 330, 1260 280"/>
+    <path class="burrow" d="M-40 610 C 150 660, 320 520, 520 560 S 780 700, 940 610 S 1120 470, 1260 520"/>
+    <path class="burrow" d="M180 -30 C 220 120, 120 260, 210 400 S 330 640, 260 840"/>
+    <path class="burrow" d="M1010 -30 C 960 140, 1080 260, 1000 420 S 900 640, 980 840"/>
+    <circle class="chamber" cx="470" cy="250" r="16"/><circle class="chamber" cx="860" cy="210" r="11"/><circle class="chamber" cx="520" cy="560" r="12"/>
+    <circle class="chamber" cx="210" cy="400" r="14"/><circle class="chamber" cx="1000" cy="420" r="18"/><circle class="chamber" cx="940" cy="610" r="10"/>
+    <path class="trail" pathLength="1000" d="M-40 170 C 180 120, 300 260, 470 250 S 720 120, 860 210 S 1080 330, 1260 280"/>
+    <path class="trail t2" pathLength="1000" d="M-40 610 C 150 660, 320 520, 520 560 S 780 700, 940 610 S 1120 470, 1260 520"/>
+    <path class="trail t3" pathLength="1000" d="M1010 -30 C 960 140, 1080 260, 1000 420 S 900 640, 980 840"/>
+  </svg>
+  <div class="std-top">
+    <div class="brand"><svg><use href="#logo"/></svg>ferret</div>
+    <div class="grow"></div>
+    <button class="btn ghost icon themebtn" type="button" aria-label="Toggle theme"></button>
+  </div>
+  <div class="login-wrap">
+    <div>
+      <div class="login" id="loginCard">
+        <svg class="mark"><use href="#logo"/></svg>
+        <h1>Sign in to Ferret</h1>
+        <div class="host">ferret.example.com</div>
+        <div class="stack">
+          <button class="btn primary lg" type="button" id="ssoBtn"><svg class="ic"><use href="#i-sso"/></svg><span>Continue with Example SSO</span><span class="hint">OIDC</span></button>
+          <button class="btn lg" type="button" id="pkBtn"><svg class="ic"><use href="#i-passkey"/></svg><span>Sign in with a passkey</span></button>
+        </div>
+        <div class="or">or use a local account</div>
+        <form id="localForm" autocomplete="off">
+          <label class="field"><span>Username</span><input class="input" id="lu" value="breakglass" autocomplete="off"></label>
+          <label class="field"><span>Password</span><input class="input" id="lp" type="password" value="example-only" autocomplete="off"></label>
+          <button class="btn" type="submit"><span>Sign in</span></button>
+        </form>
+      </div>
+      <p class="login-foot">Every SSH session through Ferret is recorded, and every action is written to a tamper-evident audit log.</p>
+    </div>
+  </div>
+</div>
+
+<!-- ============ SSH LOGIN CONFIRMATION ============ -->
+<div class="std" id="v-confirm" data-std hidden>
+  <div class="std-top">
+    <a class="brand" href="#targets"><svg><use href="#logo"/></svg>ferret</a>
+    <span class="subtle mono" style="font-size:12.5px">ferret.example.com</span>
+    <div class="grow"></div>
+    <span class="who muted" style="font-size:13px"><span class="avatar">AL</span><span class="uname">alice</span></span>
+    <button class="btn ghost icon themebtn" type="button" aria-label="Toggle theme"></button>
+  </div>
+  <div class="confirm-grid">
+    <div class="card confirm" id="confirmCard"></div>
+    <div>
+      <div class="label" style="margin-bottom:10px">What your terminal shows</div>
+      <div class="term-mock">
+        <div class="term-bar"><i></i><i></i><i></i><span>alice@laptop — zsh</span></div>
+        <pre class="term" id="confirmTerm"></pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ APP SHELL ============ -->
+<div class="app" id="app" hidden>
+  <aside class="side" id="side">
+    <a class="brand" href="#targets"><svg><use href="#logo"/></svg>ferret<small>v1.0</small></a>
+    <nav class="nav" aria-label="Main">
+      <div class="label">Workspace</div>
+      <a href="#targets" data-nav="targets"><svg class="ic"><use href="#i-server"/></svg>My targets</a>
+      <a href="#requests" data-nav="requests"><svg class="ic"><use href="#i-inbox"/></svg>Access requests<span class="count warn" id="reqCount">1</span></a>
+      <div class="label staff-only">Oversight</div>
+      <a class="staff-only" href="#sessions" data-nav="sessions"><svg class="ic"><use href="#i-rec"/></svg>Sessions<span class="count" id="liveCount">3 live</span></a>
+      <a class="staff-only" href="#audit" data-nav="audit"><svg class="ic"><use href="#i-list"/></svg>Audit log</a>
+      <a class="staff-only" href="#integrity" data-nav="integrity"><svg class="ic"><use href="#i-link"/></svg>Integrity<span class="state"><span class="dot ok" id="navIntDot"></span></span></a>
+      <div class="label staff-only">Configuration</div>
+      <button class="admin-only" type="button" data-stub="Targets"><svg class="ic"><use href="#i-layers"/></svg>Targets</button>
+      <button class="admin-only" type="button" data-stub="Users &amp; groups"><svg class="ic"><use href="#i-users"/></svg>Users &amp; groups</button>
+      <button class="admin-only" type="button" data-stub="Identity providers"><svg class="ic"><use href="#i-id"/></svg>Identity providers</button>
+      <a class="staff-only" href="#policies" data-nav="policies"><svg class="ic"><use href="#i-rules"/></svg>Policies</a>
+      <button class="admin-only" type="button" data-stub="Settings"><svg class="ic"><use href="#i-gear"/></svg>Settings</button>
+    </nav>
+    <div class="side-foot">
+      <span>Signed in via <b style="color:var(--fg-muted);font-weight:500">Example SSO</b></span>
+      <span class="mono">user CA · SHA256:Xq3v…k9Fw</span>
+    </div>
+  </aside>
+  <div class="main">
+    <header class="top">
+      <button class="btn ghost icon menubtn" type="button" id="menuBtn" aria-label="Open navigation"><svg class="ic"><use href="#i-menu"/></svg></button>
+      <div class="crumb" id="crumb">My targets</div>
+      <div class="grow"></div>
+      <div class="search" role="button" tabindex="0" id="searchBtn"><svg class="ic"><use href="#i-search"/></svg>Search targets, users, events<kbd>⌘K</kbd></div>
+      <a class="ipill staff-only" href="#integrity" id="ipill"><svg class="ic"><use href="#i-link"/></svg><span class="txt">Chain intact</span><code id="headSeq">#48 213</code></a>
+      <span class="rolechip ro-note">Read-only · auditor</span>
+      <button class="btn ghost icon themebtn" type="button" aria-label="Toggle theme"></button>
+      <div class="usermenu">
+        <button type="button" id="userBtn" aria-haspopup="true" aria-expanded="false"><span class="avatar">AL</span><span class="uname">alice</span><svg class="ic subtle"><use href="#i-chev"/></svg></button>
+        <div class="menu" id="userMenu" hidden>
+          <div class="mh"><b>alice</b> <span class="subtle">alice@example.com</span><br><span class="subtle" style="font-size:12.5px">Example SSO · passkey 6 min ago</span></div>
+          <div class="label" style="padding:4px 10px">Preview as role</div>
+          <div class="seg" id="roleSeg"><button type="button" data-role="admin" aria-pressed="true">Admin</button><button type="button" data-role="auditor" aria-pressed="false">Auditor</button><button type="button" data-role="user" aria-pressed="false">User</button></div>
+          <button class="mi" type="button" data-stub="Profile"><svg class="ic"><use href="#i-key"/></svg>Profile, SSH keys &amp; MFA</button>
+          <button class="mi" type="button" data-stub="ssh_config download"><svg class="ic"><use href="#i-download"/></svg>Download ssh_config</button>
+          <a class="mi" href="#login"><svg class="ic"><use href="#i-sso"/></svg>Sign out</a>
+        </div>
+      </div>
+    </header>
+    <div class="alarm" id="alarm" hidden><svg class="ic"><use href="#i-broken"/></svg>Audit chain broken at #48 091.<span>Ferret keeps recording. Exports from this range are marked unverified.</span><a href="#integrity">Open Integrity</a></div>
+
+    <!-- MY TARGETS -->
+    <section class="view page" data-view="targets" hidden>
+      <div class="ph">
+        <div><h1>My targets</h1><p>Servers you can reach through <code>ferret.example.com</code>. Ferret issues a short-lived certificate for each login and records the session.</p></div>
+        <div class="acts">
+          <div class="seg" id="cmdStyle" role="group" aria-label="Command style"><button type="button" data-style="jump" aria-pressed="true">ProxyJump</button><button type="button" data-style="direct" aria-pressed="false">Direct</button></div>
+          <button class="btn" type="button" data-stub="ssh_config download"><svg class="ic"><use href="#i-download"/></svg>ssh_config</button>
+        </div>
+      </div>
+      <div class="toolbar"><input class="input" id="tFilter" placeholder="Filter by name or tag, e.g. env:prod" aria-label="Filter targets"><span class="subtle" id="tCount" style="font-size:12.5px"></span></div>
+      <div class="tlist" id="tlist"></div>
+    </section>
+
+    <!-- WEB TERMINAL -->
+    <section class="view page" data-view="terminal" hidden>
+      <div class="ph"><div><h1 id="wtTitle">root@db01</h1><p id="wtSub">Browser session through Ferret. Typing here goes to the target; the session is recorded like any SSH session.</p></div>
+        <div class="acts"><a class="btn" href="#targets">Back to targets</a></div></div>
+      <div class="wt">
+        <div class="wt-bar">
+          <span class="rec"><span class="dot live"></span>REC</span><code id="wtTab">root@db01</code>
+          <span class="sp"></span>
+          <span class="pill"><svg class="ic"><use href="#i-rules"/></svg><span id="wtPol">prod-db-oncall</span></span>
+          <span class="pill"><svg class="ic"><use href="#i-clock"/></svg>cert <span id="wtCert" class="num">4:58</span></span>
+          <button class="btn sm" type="button" id="wtEnd"><svg class="ic"><use href="#i-stop"/></svg>End session</button>
+        </div>
+        <pre class="term" id="wt" tabindex="0" aria-label="Terminal"></pre>
+      </div>
+    </section>
+
+    <!-- SESSIONS -->
+    <section class="view page" data-view="sessions" hidden>
+      <div class="ph"><div><h1>Sessions</h1><p>Live and recorded SSH sessions. Recordings are asciicast v2; each one is hashed and sealed into the audit chain when it ends.</p></div>
+        <div class="acts"><button class="btn" type="button" data-stub="Session filters"><svg class="ic"><use href="#i-search"/></svg>Filter</button></div></div>
+      <div class="sec-h"><span class="dot live"></span><h2>Live now</h2><span class="subtle" id="liveSub" style="font-size:12.5px"></span></div>
+      <div class="live-grid" id="liveGrid"></div>
+      <div class="sec-h"><h2>History</h2><span class="subtle" style="font-size:12.5px">Today and yesterday · 1 204 recordings kept for 400 days</span></div>
+      <div class="tbl-wrap"><table><thead><tr><th>Session</th><th>User</th><th>Login</th><th>Source</th><th>Started (UTC)</th><th>Duration</th><th>Channels</th><th>Recording</th></tr></thead><tbody id="histBody"></tbody></table></div>
+    </section>
+
+    <!-- SESSION DETAIL / PLAYER -->
+    <section class="view page" data-view="session" hidden>
+      <div class="ph">
+        <div><div class="label" style="margin-bottom:6px"><a href="#sessions">Sessions</a> / s_7Hc2Qm</div><h1><span class="mono" style="font-weight:500">root@db01</span> <span class="muted" style="font-weight:400">by alice</span></h1>
+          <p>Ended 14:24:36 UTC after 3 min 24 s. Shell, one SFTP upload, one local port-forward.</p></div>
+        <div class="acts"><span class="badge seal"><svg class="ic"><use href="#i-seal"/></svg>Recording sealed · checkpoint #48 200</span>
+          <button class="btn" type="button" data-stub="Recording export"><svg class="ic"><use href="#i-download"/></svg>Export .cast</button></div>
+      </div>
+      <div class="player-grid">
+        <div class="player">
+          <pre class="term" id="pTerm" aria-live="off"></pre>
+          <div class="ctrl">
+            <button class="pbtn" type="button" id="pPlay" aria-label="Play"><svg class="ic"><use href="#i-play"/></svg></button>
+            <span class="time"><b id="pCur">0:00</b> / 3:24</span>
+            <div class="track" id="pTrack" role="slider" aria-label="Playback position" aria-valuemin="0" aria-valuemax="204" aria-valuenow="0" tabindex="0">
+              <div class="rail"><div class="fill" id="pFill"></div></div><div class="head" id="pHead"></div>
+            </div>
+            <div class="speed" id="pSpeed"><button type="button" data-s="1" aria-pressed="true">1×</button><button type="button" data-s="2" aria-pressed="false">2×</button><button type="button" data-s="8" aria-pressed="false">8×</button></div>
+          </div>
+        </div>
+        <div class="side-stack">
+          <div class="card"><div class="card-h"><h2>Timeline</h2><span class="subtle" style="font-size:12.5px">click to jump</span></div><ul class="evlist" id="pEvents"></ul></div>
+          <div class="card"><div class="card-h"><h2>Integrity</h2><span class="badge ok"><svg class="ic"><use href="#i-link"/></svg>Verified</span></div>
+            <div class="card-b"><dl class="kv" id="pInt"></dl></div></div>
+        </div>
+      </div>
+      <div class="sec-h"><h2>Session details</h2></div>
+      <div class="card"><div class="card-b"><dl class="kv kv4" id="pDetails"></dl></div></div>
+    </section>
+
+    <!-- AUDIT LOG -->
+    <section class="view page" data-view="audit" hidden>
+      <div class="ph"><div><h1>Audit log</h1><p>Every event is hashed together with the hash of the event before it. Checkpoints sign the chain every 100 events or 10 minutes.</p></div>
+        <div class="acts">
+          <button class="btn" type="button" id="exportBtn"><svg class="ic"><use href="#i-download"/></svg>Export</button>
+        </div></div>
+      <div class="toolbar">
+        <div class="filters" id="auditFilters"></div>
+        <input class="input" id="aSearch" placeholder="Search actor, target, seq" aria-label="Search audit events" style="width:220px;margin-left:auto">
+      </div>
+      <div class="audit-grid">
+        <div class="card stream">
+          <div class="stream-h"><span class="dot ok" style="animation:breathe 2.4s ease-in-out infinite"></span>Streaming · today, newest first<span class="grow"></span><span class="num" id="aCount"></span></div>
+          <div id="aList" role="listbox" aria-label="Audit events"></div>
+        </div>
+        <aside class="card detail closed" id="aDetail" aria-label="Event detail"></aside>
+      </div>
+    </section>
+
+    <!-- INTEGRITY -->
+    <section class="view page" data-view="integrity" hidden>
+      <div class="ph"><div><h1>Integrity</h1><p>Proof that the audit log is complete and unmodified: the hash chain, signed checkpoints, forward-secure seals and copies in external write-once storage.</p></div>
+        <div class="acts"><button class="btn" type="button" id="tamperBtn">Simulate tampering</button><button class="btn primary" type="button" id="verifyBtn"><svg class="ic"><use href="#i-link"/></svg>Verify now</button></div></div>
+      <div class="card hero" id="iHero"></div>
+      <div class="facts" id="iFacts"></div>
+      <div class="sec-h"><h2>Chain</h2><span class="subtle" style="font-size:12.5px">one cell per checkpoint (100 events) · last 48 checkpoints and the open head</span></div>
+      <div class="card strip-card"><div class="card-b">
+        <div class="strip" id="strip"></div>
+        <div class="strip-axis"><span>#43 401</span><span><b>✦ #48 200</b> last signed checkpoint</span><span>head #48 213</span></div>
+        <div class="legend"><span><i style="background:color-mix(in oklab,var(--ok) 20%,var(--surface))"></i>verified</span><span><i style="border-style:dashed"></i>open, not yet signed</span><span><i style="background:color-mix(in oklab,var(--err) 26%,var(--surface))"></i>mismatch</span><span><i style="background:color-mix(in oklab,var(--warn) 12%,var(--surface))"></i>after a break, unproven</span></div>
+      </div></div>
+      <div id="iBreak"></div>
+      <div class="sec-h"><h2>External sinks</h2><span class="subtle" style="font-size:12.5px">copies outside Ferret's control · last 40 deliveries</span></div>
+      <div class="sinks" id="sinks"></div>
+      <div class="sec-h"><h2>Recordings and alerting</h2></div>
+      <div class="two">
+        <div class="card"><div class="card-b"><dl class="kv">
+          <dt>Recordings</dt><dd><span class="num">1 204</span> sealed · <span class="num">0</span> mismatches</dd>
+          <dt>How</dt><dd class="muted">The SHA-256 of each asciicast file is written into its <code>session.end</code> event, so a recording is covered by the chain like any event.</dd>
+          <dt>Last check</dt><dd class="num">Nightly 02:00 UTC · 1 204 files · 3 min 12 s</dd></dl></div></div>
+        <div class="card"><div class="card-b"><dl class="kv">
+          <dt>On a break</dt><dd>Banner for admins and auditors, webhook <code>integrity.broken</code>, syslog severity <code>alert</code></dd>
+          <dt>Verification</dt><dd>Continuous on append, full re-check nightly</dd>
+          <dt>Offline check</dt><dd><code>ferret audit verify --export audit-2026-11.jsonl</code></dd></dl></div></div>
+      </div>
+    </section>
+
+    <!-- POLICIES -->
+    <section class="view page" data-view="policies" hidden>
+      <div class="ph"><div><h1>Policies</h1><p>Rules map groups to target tags and login users. Anything no rule allows is denied. Use the simulator to see exactly why a login would pass or fail.</p></div>
+        <div class="acts"><button class="btn admin-only" type="button" data-stub="Rule editor"><svg class="ic"><use href="#i-rules"/></svg>New rule</button></div></div>
+      <div class="pol-grid">
+        <div>
+          <div class="sec-h" style="margin-top:0"><h2>Rules</h2><span class="subtle" style="font-size:12.5px">evaluated together · default deny</span></div>
+          <div class="rules" id="rules"></div>
+        </div>
+        <div class="card" style="position:sticky;top:calc(74px + env(safe-area-inset-top, 0px))">
+          <div class="card-h"><h2>Simulator</h2><span class="subtle" style="font-size:12.5px">nothing is logged in</span></div>
+          <div class="card-b" style="display:grid;gap:16px">
+            <div class="presets" id="presets"></div>
+            <div class="sim-form">
+              <label class="field"><span>User</span><select class="input" id="sUser"><option>alice</option><option>bob</option><option>carol</option><option>dave</option></select></label>
+              <label class="field"><span>Login</span><input class="input mono" id="sLogin" value="root" list="loginList"></label>
+              <label class="field"><span>Target</span><select class="input mono" id="sTarget"></select></label>
+              <label class="field"><span>Source IP</span><input class="input mono" id="sIp" value="198.51.100.7"></label>
+              <label class="field"><span>Time (UTC)</span><input class="input mono" id="sTime" type="time" value="14:32"></label>
+              <div class="field"><span>&nbsp;</span><button class="btn primary" type="button" id="sRun">Simulate</button></div>
+            </div>
+            <datalist id="loginList"><option value="root"></option><option value="postgres"></option><option value="deploy"></option><option value="ubuntu"></option><option value="readonly"></option></datalist>
+            <ol class="xpath" id="sSteps"></ol>
+            <div id="sDecision"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ACCESS REQUESTS -->
+    <section class="view page" data-view="requests" hidden>
+      <div class="ph"><div><h1>Access requests</h1><p>Just-in-time access for rules that need approval. Approved access is a time-limited grant; the certificate never outlives it.</p></div></div>
+      <div class="sec-h" style="margin-top:0"><h2>Waiting for you</h2><span class="subtle" style="font-size:12.5px">you approve for group db-owners</span></div>
+      <div id="reqInbox" style="display:grid;gap:12px"></div>
+      <div class="sec-h"><h2>Recent decisions</h2></div>
+      <div class="tbl-wrap"><table><thead><tr><th>Requester</th><th>Access</th><th>Reason</th><th>Decision</th><th>By</th><th>Window</th></tr></thead><tbody>
+        <tr><td><span class="who"><span class="avatar alt3">DA</span>dave</span></td><td><code>readonly@ledger</code></td><td class="muted">Month-end report check</td><td><span class="badge ok">Approved</span></td><td>alice</td><td class="num">10:14–12:14</td></tr>
+        <tr><td><span class="who"><span class="avatar alt1">BO</span>bob</span></td><td><code>postgres@db02</code></td><td class="muted">Look at slow query</td><td><span class="badge err">Denied</span></td><td>alice</td><td class="muted">Use the read replica dashboard</td></tr>
+        <tr><td><span class="who"><span class="avatar alt3">DA</span>dave</span></td><td><code>root@ledger</code></td><td class="muted">Rotate TLS cert</td><td><span class="badge">Expired</span></td><td class="muted">no one within 30 min</td><td class="num">yesterday</td></tr>
+      </tbody></table></div>
+    </section>
+  </div>
+</div>
+
+<div class="proto" id="proto">
+  <button type="button" id="protoBtn" aria-haspopup="true"><svg class="ic"><use href="#i-layers"/></svg>Screens</button>
+  <div class="menu" id="protoMenu" hidden>
+    <div class="label" style="padding:6px 10px 8px">Prototype screens</div>
+    <a href="#login">Login<small>#login</small></a>
+    <a href="#confirm">SSH login confirmation<small>#confirm</small></a>
+    <a href="#targets">My targets<small>#targets</small></a>
+    <a href="#terminal">Web terminal<small>#terminal</small></a>
+    <a href="#sessions">Sessions<small>#sessions</small></a>
+    <a href="#session">Session player<small>#session</small></a>
+    <a href="#audit">Audit log<small>#audit</small></a>
+    <a href="#integrity">Integrity<small>#integrity</small></a>
+    <a href="#policies">Policy simulator<small>#policies</small></a>
+    <a href="#requests">Access requests<small>#requests</small></a>
+  </div>
+</div>
+
+<script>
+(() => {
+"use strict";
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const RM = matchMedia("(prefers-reduced-motion: reduce)");
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const icon = (n, c = "") => `<svg class="ic ${c}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+const sep = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+const pad = n => String(n).padStart(2, "0");
+
+/* fake clock: the prototype lives at 2026-11-28 14:32:30 UTC */
+const T0 = Date.UTC(2026, 10, 28, 14, 32, 30), R0 = performance.now();
+const now = () => T0 + (performance.now() - R0);
+const hms = ms => { const d = new Date(ms); return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`; };
+const at = s => { const [h, m, x] = s.split(":").map(Number); return Date.UTC(2026, 10, 28, h, m, x || 0); };
+const dur = s => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return h ? `${h}:${pad(m)}:${pad(x)}` : `${m}:${pad(x)}`; };
+
+/* deterministic stand-in for SHA-256 (prototype only) */
+function fnv(s) { let h = 2166136261 >>> 0; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; } return h; }
+function fhash(s) { let x = fnv(s) || 1, o = ""; for (let i = 0; i < 8; i++) { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; o += x.toString(16).padStart(8, "0"); } return o; }
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+function fb64(s, n = 43) { const h = fhash(s) + fhash(s + "#"); let o = ""; for (let i = 0; i < n; i++) o += B64[parseInt(h.substr((i * 3) % 120, 2), 16) % 64]; return o; }
+
+function hashChip(hex, pre = "") {
+  const bar = [0, 1, 2, 3, 4, 5].map(i => `<i style="background:var(--h${parseInt(hex.substr(i * 2, 2), 16) % 8})"></i>`).join("");
+  return `<span class="hash" title="${hex}">${pre ? `<span class="pre">${pre}</span>` : ""}<span class="hbar">${bar}</span><code><b>${hex.slice(0, 4)}</b>${hex.slice(4, 8)}…${hex.slice(-8, -4)}<b>${hex.slice(-4)}</b></code>${copyBtn(hex)}</span>`;
+}
+function fpChip(fp, alg = "ED25519") {
+  return `<span class="hash" title="SHA256:${fp}"><span class="pre">${alg}</span><code>SHA256:<b>${fp.slice(0, 4)}</b>${fp.slice(4, 8)}…<b>${fp.slice(-4)}</b></code>${copyBtn("SHA256:" + fp)}</span>`;
+}
+const copyBtn = v => `<button class="copy" type="button" data-copy="${esc(v)}" aria-label="Copy">${icon("copy", "cp")}${icon("check", "chk")}</button>`;
+const tagHtml = t => { const [k, v] = t.split(":"); return v ? `<span class="tag">${k}:<b>${v}</b></span>` : `<span class="tag"><b>${k}</b></span>`; };
+
+/* seal rosette */
+(function () { const n = 16, pts = []; for (let i = 0; i < n * 2; i++) { const r = i % 2 ? 8.6 : 10, a = Math.PI * i / n; pts.push(`${(12 + r * Math.sin(a)).toFixed(2)} ${(12 - r * Math.cos(a)).toFixed(2)}`); }
+  $("#i-seal").innerHTML = `<path d="M${pts.join("L")}Z"/><circle cx="12" cy="12" r="4.4"/>`; })();
+
+/* ---------- toast ---------- */
+let toastT;
+function toast(msg, ic = "check") {
+  $(".toast")?.remove(); clearTimeout(toastT);
+  const t = document.createElement("div"); t.className = "toast"; t.setAttribute("role", "status"); t.innerHTML = icon(ic) + `<span>${msg}</span>`;
+  document.body.appendChild(t); toastT = setTimeout(() => t.remove(), 2600);
+}
+document.addEventListener("click", e => {
+  const c = e.target.closest("[data-copy]");
+  if (c) { e.stopPropagation(); const v = c.dataset.copy; const done = () => { c.classList.add("done"); setTimeout(() => c.classList.remove("done"), 1400); toast("Copied"); };
+    try { navigator.clipboard.writeText(v).then(done, done); } catch (_) { done(); } return; }
+  const s = e.target.closest("[data-stub]");
+  if (s) { toast(`${s.dataset.stub} is described in webui-design.md, not part of this prototype`, "layers"); closeMenus(); }
+});
+
+/* ---------- theme ---------- */
+const root = document.documentElement;
+function effTheme() { return root.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"); }
+function paintThemeBtns() { const d = effTheme() === "dark"; $$(".themebtn").forEach(b => { b.innerHTML = icon(d ? "sun" : "moon"); b.setAttribute("aria-label", d ? "Switch to light theme" : "Switch to dark theme"); }); }
+try { const t = localStorage.getItem("ferret-theme"); if (t) root.dataset.theme = t; } catch (_) {}
+$$(".themebtn").forEach(b => b.addEventListener("click", () => { const t = effTheme() === "dark" ? "light" : "dark"; root.dataset.theme = t; try { localStorage.setItem("ferret-theme", t); } catch (_) {} paintThemeBtns(); }));
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", paintThemeBtns);
+paintThemeBtns();
+
+/* ---------- menus ---------- */
+function closeMenus() { $("#userMenu").hidden = true; $("#protoMenu").hidden = true; $("#userBtn").setAttribute("aria-expanded", "false"); }
+$("#userBtn").addEventListener("click", e => { e.stopPropagation(); const m = $("#userMenu"); const o = m.hidden; closeMenus(); m.hidden = !o; $("#userBtn").setAttribute("aria-expanded", String(o)); });
+$("#protoBtn").addEventListener("click", e => { e.stopPropagation(); const m = $("#protoMenu"); const o = m.hidden; closeMenus(); m.hidden = !o; });
+document.addEventListener("click", e => { if (!e.target.closest(".menu")) closeMenus(); });
+$("#protoMenu").addEventListener("click", e => { if (e.target.closest("a")) closeMenus(); });
+$("#roleSeg").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return; e.stopPropagation();
+  $$("#roleSeg button").forEach(x => x.setAttribute("aria-pressed", String(x === b)));
+  document.body.dataset.role = b.dataset.role;
+  toast(b.dataset.role === "auditor" ? "Auditor: reads audit and recordings, changes nothing" : b.dataset.role === "user" ? "User: own targets and requests only" : "Admin: full access", "users");
+  const v = current; if (b.dataset.role === "user" && ["sessions", "session", "audit", "integrity", "policies"].includes(v)) location.hash = "targets";
+  renderLive();
+});
+document.body.dataset.role = "admin";
+$("#searchBtn").addEventListener("click", () => toast("Command palette (⌘K) is described in webui-design.md", "search"));
+
+/* mobile nav */
+function closeSide() { $("#side").classList.remove("open"); $(".scrim")?.remove(); }
+$("#menuBtn").addEventListener("click", () => { $("#side").classList.add("open"); const s = document.createElement("div"); s.className = "scrim"; s.addEventListener("click", closeSide); document.body.appendChild(s); });
+
+/* ---------- router ---------- */
+const TITLES = { targets: "My targets", terminal: "Web terminal", sessions: "Sessions", session: "Sessions <span>/ s_7Hc2Qm</span>", audit: "Audit log", integrity: "Integrity", policies: "Policies", requests: "Access requests" };
+const VIEWS = ["login", "confirm", ...Object.keys(TITLES)];
+const enter = {};
+let current = null;
+function show(v) {
+  const run = () => {
+    current = v;
+    const std = v === "login" || v === "confirm";
+    $$("[data-std]").forEach(el => el.hidden = el.id !== "v-" + v);
+    $("#app").hidden = std; $("#proto").hidden = false;
+    $$(".view").forEach(el => { const on = el.dataset.view === v; el.hidden = !on; if (on) { el.classList.remove("enter"); void el.offsetWidth; el.classList.add("enter"); } });
+    $$("[data-nav]").forEach(a => a.toggleAttribute("aria-current", false));
+    const navKey = v === "session" ? "sessions" : v === "terminal" ? "targets" : v;
+    const na = $(`[data-nav="${navKey}"]`); if (na) na.setAttribute("aria-current", "page");
+    if (TITLES[v]) $("#crumb").innerHTML = TITLES[v];
+    closeSide(); closeMenus(); window.scrollTo(0, 0);
+    enter[v]?.();
+  };
+  if (document.startViewTransition && !RM.matches && current) document.startViewTransition(run); else run();
+}
+function route() { let v = location.hash.slice(1); if (!VIEWS.includes(v)) v = "login"; if (v !== current) show(v); }
+addEventListener("hashchange", route);
+
+/* ---------- login ---------- */
+function signIn(btn, label) {
+  const span = btn.querySelector("span"); const prev = span.innerHTML;
+  btn.disabled = true; span.innerHTML = `${label} <span class="links"><i></i><i></i><i></i></span>`;
+  setTimeout(() => { span.textContent = "Signed in as alice"; $("#loginCard").classList.add("out");
+    setTimeout(() => { location.hash = "targets"; $("#loginCard").classList.remove("out"); btn.disabled = false; span.innerHTML = prev; }, RM.matches ? 50 : 420); }, 900);
+}
+$("#ssoBtn").addEventListener("click", e => signIn(e.currentTarget, "Redirecting to Example SSO"));
+$("#pkBtn").addEventListener("click", e => signIn(e.currentTarget, "Waiting for your passkey"));
+$("#localForm").addEventListener("submit", e => { e.preventDefault(); toast("Local accounts are for break-glass access. This sign-in is flagged in the audit log.", "shield"); signIn(e.submitter || $("#localForm button"), "Checking"); });
+
+/* ---------- SSH login confirmation ---------- */
+const CODE = "KQ7M4X";
+const userFp = fb64("alice-laptop-ed25519");
+let cfTimer;
+function termLines(lines) { return lines.map(([c, t]) => c ? `<span class="${c}">${esc(t)}</span>` : esc(t)).join(""); }
+const termBase = [["p", "alice@laptop "], ["", "~ % ssh -J ferret.example.com root@db01\n"],
+  ["a", "Ferret"], ["d", " · ferret.example.com\n"],
+  ["", "To continue, confirm this login in your browser:\n\n  "], ["a", "https://ferret.example.com/c/KQ7-M4X"], ["", "\n\n  Code  "], ["y", "KQ7-M4X"], ["d", "   (expires in 5 min)\n\n"],
+  ["d", "Waiting for confirmation …"]];
+enter.confirm = () => {
+  clearInterval(cfTimer);
+  const exp = now() + 292000, total = 300000;
+  $("#confirmCard").innerHTML = `
+    <div class="label">SSH login request</div>
+    <h1>Confirm login to <code>root@db01</code>?</h1>
+    <p>A login as <b>alice</b> was started through ferret.example.com. Confirm only if you started it yourself, just now.</p>
+    <div class="codebox">
+      <div class="label">Check that your terminal shows this code</div>
+      <div class="tiles">${[...CODE].map((c, i) => (i === 3 ? "<i></i>" : "") + `<b style="animation-delay:${i * 40}ms">${c}</b>`).join("")}</div>
+      <div class="expires"><svg class="ic"><use href="#i-clock"/></svg><span>Expires in <b class="num" id="cfLeft">4:52</b></span><span class="bar"><i id="cfBar"></i></span></div>
+    </div>
+    <dl class="kv">
+      <dt>From</dt><dd><code>198.51.100.7</code> <span class="subtle">· AS64500 Example Net</span></dd>
+      <dt>Client</dt><dd><code>SSH-2.0-OpenSSH_9.9</code></dd>
+      <dt>Your key</dt><dd>${fpChip(userFp)}</dd>
+      <dt>Route</dt><dd><span class="tag">ProxyJump</span> → <code>db01</code> <span class="subtle mono">10.42.42.11</span></dd>
+      <dt>Policy</dt><dd><code>prod-db-oncall</code> <span class="badge ok">allows</span> <span class="subtle">· requires MFA</span></dd>
+    </dl>
+    <div class="acts" id="cfActs">
+      <button class="btn primary lg" type="button" id="cfYes">${icon("passkey")}Confirm with passkey</button>
+      <button class="btn lg danger" type="button" id="cfNo">This wasn't me</button>
+    </div>
+    <p class="fine">Both answers are recorded in the audit log. “This wasn't me” ends the attempt and alerts your admins.</p>
+    <ol class="xpath" id="cfPath" style="margin-top:18px" hidden></ol>`;
+  $("#confirmTerm").innerHTML = termLines(termBase) + `<span class="cur"></span>`;
+  const tick = () => { const l = Math.max(0, exp - now()); const el = $("#cfLeft"); if (!el) return; el.textContent = dur(l / 1000); $("#cfBar").style.transform = `scaleX(${l / total})`; };
+  tick(); cfTimer = setInterval(tick, 1000);
+  $("#cfYes").addEventListener("click", confirmLogin);
+  $("#cfNo").addEventListener("click", () => {
+    clearInterval(cfTimer);
+    $("#cfActs").innerHTML = `<div class="decision deny" style="flex:1">${icon("x")}<div><h3>Login denied</h3><p>The attempt from 198.51.100.7 was stopped and recorded as audit event #48 214. Your admins have been notified.</p></div></div>`;
+    $("#confirmTerm").innerHTML = termLines(termBase) + "\n" + termLines([["y", "Login denied in browser.\n"], ["", "root@db01: Permission denied (ferret).\n"], ["p", "alice@laptop "], ["", "~ % "]]) + `<span class="cur"></span>`;
+  });
+};
+function confirmLogin() {
+  clearInterval(cfTimer);
+  const btn = $("#cfYes"); btn.disabled = true; btn.innerHTML = `${icon("passkey")}Touch your security key <span class="links"><i></i><i></i><i></i></span>`;
+  $("#cfNo").disabled = true;
+  setTimeout(() => {
+    $("#cfActs").hidden = true;
+    const p = $("#cfPath"); p.hidden = false;
+    const steps = [
+      ["ok", "Passkey verified", "alice · platform authenticator · user verification"],
+      ["ok", "Policy allows root@db01", "prod-db-oncall · MFA fresh · source 198.51.100.0/24 · inside 06:00–23:00 UTC"],
+      ["ok", "Certificate issued", "principal root · valid until 14:37:30 UTC · serial 0x3f1a9c02"],
+      ["ok", "You can go back to your terminal", "The session is recorded. Audit events #48 207 to #48 209."]];
+    p.innerHTML = "";
+    steps.forEach(([s, h, d], i) => setTimeout(() => {
+      const li = document.createElement("li"); li.className = s + " in"; li.innerHTML = `<span class="si">${icon("check")}</span><div><h4>${h}</h4><p>${d}</p></div>`; p.appendChild(li);
+      if (i === steps.length - 1) $("#confirmTerm").innerHTML = termLines(termBase.slice(0, -1)) + termLines([["g", "Confirmed in browser by alice.\n"], ["d", "Certificate valid until 14:37:30 UTC · session s_8Kd4Vb is recorded\n\n"],
+        ["", "Welcome to Ubuntu 24.04.1 LTS (GNU/Linux 6.8.0-49-generic x86_64)\n\n"], ["p", "root@db01"], ["", ":~# "]]) + `<span class="cur"></span>`;
+    }, RM.matches ? 0 : i * 260));
+  }, 1100);
+}
+
+/* ---------- data ---------- */
+const TARGETS = {
+  db01: { ip: "10.42.42.11", tags: ["env:prod", "role:db"], logins: ["root", "postgres"], pol: "prod-db-oncall" },
+  db02: { ip: "10.42.42.12", tags: ["env:prod", "role:db"], logins: ["postgres", "root"], pol: "prod-db-oncall" },
+  cobalt: { ip: "10.42.42.21", tags: ["env:prod", "role:web"], logins: ["deploy", "root"], pol: "prod-web-sre" },
+  hydra: { ip: "10.42.42.31", tags: ["env:staging", "role:k8s"], logins: ["deploy", "ubuntu"], pol: "staging-dev" },
+  "build-runner": { ip: "10.42.42.41", tags: ["env:ci"], logins: ["ubuntu", "deploy"], pol: "staging-dev" },
+  ledger: { ip: "10.42.42.51", tags: ["env:prod", "role:db", "pci"], logins: ["readonly", "root"], pol: "pci-ledger", approval: true },
+};
+Object.entries(TARGETS).forEach(([n, t]) => { t.fp = fb64("hostkey-" + n); t.seen = n === "ledger" ? "2026-09-02" : "2026-06-14"; });
+
+/* ---------- my targets ---------- */
+let cmdStyle = "jump";
+const cmdFor = (n, l) => cmdStyle === "jump" ? `ssh -J ferret.example.com ${l}@${n}` : `ssh -l ${l}@${n} ferret.example.com`;
+function renderTargets() {
+  const q = $("#tFilter").value.trim().toLowerCase();
+  const list = Object.entries(TARGETS).filter(([n, t]) => !q || n.includes(q) || t.tags.some(x => x.includes(q)));
+  $("#tCount").textContent = `${list.length} of ${Object.keys(TARGETS).length}`;
+  $("#tlist").innerHTML = list.map(([n, t]) => `
+    <div class="card tg${t.approval ? " locked" : ""}" data-t="${n}">
+      <div class="nm"><span class="sv">${icon("server")}</span><div style="min-width:0"><b>${n}</b><small>${t.ip} · via ${t.pol}</small></div></div>
+      <div class="tags">${t.tags.map(tagHtml).join("")}${t.approval ? '<span class="badge warn">approval required</span>' : ""}</div>
+      <select class="input lsel" aria-label="Login for ${n}" data-l="${n}">${t.logins.map(l => `<option>${l}</option>`).join("")}</select>
+      <div class="cmd"><span class="p">$</span><code>${cmdFor(n, t.logins[0])}</code>${copyBtn(cmdFor(n, t.logins[0]))}</div>
+      <div class="acts">
+        <button class="btn sm ghost icon" type="button" data-info="${n}" aria-label="Host key and details for ${n}">${icon("key")}</button>
+        ${t.approval ? `<button class="btn sm" type="button" data-req="${n}">Request access</button>` : `<button class="btn sm" type="button" data-open="${n}">${icon("term")}Connect in browser</button>`}
+      </div>
+    </div>`).join("") || `<div class="card card-b muted">No target matches “${esc(q)}”. Try a tag such as <code>env:prod</code>.</div>`;
+}
+$("#tFilter").addEventListener("input", renderTargets);
+$("#cmdStyle").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; cmdStyle = b.dataset.style; $$("#cmdStyle button").forEach(x => x.setAttribute("aria-pressed", String(x === b))); renderTargets(); });
+$("#tlist").addEventListener("change", e => { const s = e.target.closest("[data-l]"); if (!s) return; const c = s.parentElement.querySelector(".cmd"); const v = cmdFor(s.dataset.l, s.value); c.querySelector("code").textContent = v; c.querySelector("[data-copy]").dataset.copy = v; });
+$("#tlist").addEventListener("click", e => {
+  const o = e.target.closest("[data-open]"), r = e.target.closest("[data-req]"), i = e.target.closest("[data-info]");
+  if (o) { const n = o.dataset.open; const l = o.closest(".tg").querySelector("select").value; openTerminal(n, l); }
+  if (r) { r.disabled = true; r.textContent = "Requested"; toast("Request sent to db-owners · audit #48 214", "inbox"); }
+  if (i) targetDrawer(i.dataset.info);
+});
+enter.targets = renderTargets;
+
+function randomart(seed) {
+  const hex = fhash(seed) + fhash(seed + "2"); const W = 17, H = 9; const g = Array.from({ length: H }, () => Array(W).fill(0));
+  let x = 8, y = 4; const sym = " .o+=*BOX@%&#/^";
+  for (let i = 0; i < 32; i++) { let b = parseInt(hex.substr(i * 2, 2), 16); for (let k = 0; k < 4; k++) { x = Math.max(0, Math.min(W - 1, x + (b & 1 ? 1 : -1))); y = Math.max(0, Math.min(H - 1, y + (b & 2 ? 1 : -1))); g[y][x]++; b >>= 2; } }
+  const rows = g.map((r, yy) => "|" + r.map((c, xx) => (xx === 8 && yy === 4) ? "S" : (xx === x && yy === y) ? "E" : sym[Math.min(c, sym.length - 1)]).join("") + "|");
+  return ["+--[ED25519 256]--+", ...rows, "+----[SHA256]-----+"].join("\n");
+}
+function targetDrawer(n) {
+  const t = TARGETS[n]; closeDrawer();
+  const d = document.createElement("aside"); d.className = "drawer"; d.id = "drawer"; d.setAttribute("aria-label", n);
+  d.innerHTML = `<div class="drawer-h"><span class="sv" style="color:var(--fg-muted)">${icon("server")}</span><h2 class="mono">${n}</h2><button class="btn ghost icon" type="button" id="dClose" aria-label="Close">${icon("x")}</button></div>
+    <div class="drawer-b">
+      <dl class="kv"><dt>Address</dt><dd><code>${t.ip}:22</code></dd><dt>Tags</dt><dd class="tags">${t.tags.map(tagHtml).join("")}</dd>
+        <dt>Auth to target</dt><dd>Ferret certificate · host trusts <span class="mono">ferret user CA</span></dd><dt>Logins</dt><dd>${t.logins.map(l => `<code>${l}</code>`).join(", ")}</dd><dt>Policy</dt><dd><code>${t.pol}</code></dd></dl>
+      <div style="display:grid;gap:10px"><div class="label">Host key</div>
+        <div>${fpChip(t.fp)}</div>
+        <pre class="randomart" aria-label="Host key randomart">${randomart("hostkey-" + n)}</pre>
+        <p class="muted" style="margin:0;font-size:13px">Pinned on first contact ${t.seen}. Compare with <code>ssh-keygen -lv -f /etc/ssh/ssh_host_ed25519_key.pub</code> on the host. Ferret refuses the connection if the key changes.</p></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" type="button" id="dTest">${icon("link")}Test connection</button>${t.approval ? "" : `<button class="btn primary" type="button" id="dOpen">${icon("term")}Connect in browser</button>`}</div>
+      <div id="dTestOut"></div>
+    </div>`;
+  document.body.appendChild(d);
+  const s = document.createElement("div"); s.className = "scrim"; s.id = "dScrim"; s.addEventListener("click", closeDrawer); document.body.appendChild(s);
+  $("#dClose").addEventListener("click", closeDrawer);
+  $("#dOpen")?.addEventListener("click", () => { closeDrawer(); openTerminal(n, t.logins[0]); });
+  $("#dTest").addEventListener("click", () => {
+    const o = $("#dTestOut"); o.innerHTML = `<ol class="xpath"></ol>`; const ol = o.firstChild;
+    [["TCP connect " + t.ip + ":22", "3 ms"], ["Host key matches pinned key", "SHA256:" + t.fp.slice(0, 8) + "…"], ["Certificate login accepted", "test principal ferret-probe"]].forEach(([h, p], i) =>
+      setTimeout(() => { const li = document.createElement("li"); li.className = "ok in"; li.innerHTML = `<span class="si">${icon("check")}</span><div><h4>${h}</h4><p class="mono">${p}</p></div>`; ol.appendChild(li); }, RM.matches ? 0 : 200 + i * 240));
+  });
+  $("#dClose").focus();
+}
+function closeDrawer() { $("#drawer")?.remove(); $("#dScrim")?.remove(); }
+addEventListener("keydown", e => { if (e.key === "Escape") { closeDrawer(); closeMenus(); closeSide(); $("#aDetail").classList.add("closed"); $("#aScrim")?.remove(); } });
+
+/* ---------- web terminal ---------- */
+let wt = { n: "db01", l: "root", watch: null }, wtBuf = "", wtCertT;
+function openTerminal(n, l, watch = null) { wt = { n, l, watch }; if (current === "terminal") enter.terminal(); else location.hash = "terminal"; }
+enter.terminal = () => {
+  const t = TARGETS[wt.n]; const id = `${wt.l}@${wt.n}`;
+  $("#wtTitle").textContent = wt.watch ? `Watching ${wt.watch} · ${id}` : id; $("#wtTab").textContent = id;
+  $("#wtSub").textContent = wt.watch ? `Read-only view of a live session. ${wt.watch} sees a notice that an admin is watching.` : "Browser session through Ferret. Typing here goes to the target; the session is recorded like any SSH session."; $("#wtPol").textContent = t.pol; wtBuf = "";
+  const prompt = wt.l === "root" ? `${id}:~# ` : `${id}:~$ `;
+  const base = termLines([["a", "Ferret"], ["d", ` · connected to ${wt.n} (${t.ip}) as ${wt.l}\n`], ["d", "This session is recorded. Certificate valid 5 min, renewed while you are active.\n\n"],
+    ["", "Welcome to Ubuntu 24.04.1 LTS (GNU/Linux 6.8.0-49-generic x86_64)\n"], ["d", "Last login: Sat Nov 28 14:21:12 2026 from 10.42.42.2\n"]]);
+  let hist = "";
+  const draw = () => { $("#wt").innerHTML = base + hist + `<span class="p">${esc(prompt)}</span>${esc(wtBuf)}<span class="cur"></span>`; };
+  draw();
+  $("#wt").onkeydown = e => {
+    if (e.key.length === 1 && !e.metaKey && !e.ctrlKey) { wtBuf += e.key; e.preventDefault(); }
+    else if (e.key === "Backspace") { wtBuf = wtBuf.slice(0, -1); e.preventDefault(); }
+    else if (e.key === "Enter") { hist += `<span class="p">${esc(prompt)}</span>${esc(wtBuf)}\n` + (wtBuf.trim() ? `<span class="d">(prototype: command not sent to ${esc(wt.n)})</span>\n` : ""); wtBuf = ""; e.preventDefault(); }
+    draw();
+  };
+  setTimeout(() => $("#wt").focus({ preventScroll: true }), 50);
+  clearInterval(wtCertT); const certEnd = now() + 298000;
+  wtCertT = setInterval(() => { if (current !== "terminal") return clearInterval(wtCertT); $("#wtCert").textContent = dur((certEnd - now()) / 1000); }, 1000);
+};
+$("#wtEnd").addEventListener("click", () => { toast(`Session ended · recording sealed into the chain`); location.hash = "sessions"; });
+
+/* ---------- sessions ---------- */
+const LIVE = [
+  { id: "s_8Kd4Vb", u: "alice", av: "", l: "root", t: "db01", ip: "198.51.100.7", st: "14:29:21", ch: [["term", "shell"], ["fwd", "fwd 5432"]], via: "ProxyJump" },
+  { id: "s_2Mn7Rc", u: "erin", av: "alt4", l: "ubuntu", t: "build-runner", ip: "192.0.2.50", st: "14:30:58", ch: [["term", "exec"]], via: "Direct" },
+  { id: "s_6Yr3Ke", u: "alice", av: "", l: "postgres", t: "db02", ip: "198.51.100.7", st: "14:31:12", ch: [["term", "shell"]], via: "Browser" },
+];
+const HIST = [
+  ["s_7Hc2Qm", "alice", "", "root@db01", "198.51.100.7", "14:21:12", "3:24", [["term", "shell"], ["upload", "sftp ↑1"], ["fwd", "fwd"]], "sealed"],
+  ["s_9QwT1x", "bob", "alt1", "deploy@hydra", "203.0.113.24", "14:09:51", "15:57", [["term", "shell"], ["fwd", "fwd"]], "sealed"],
+  ["s_3Lp9Df", "erin", "alt4", "ubuntu@build-runner", "192.0.2.50", "13:40:02", "2:11", [["term", "exec"]], "sealed"],
+  ["s_1Cb8Nu", "alice", "", "root@cobalt", "198.51.100.7", "12:02:44", "11:05", [["term", "shell"]], "sealed"],
+  ["s_4Gh6Ws", "dave", "alt3", "readonly@ledger", "203.0.113.80", "10:15:30", "44:12", [["term", "shell"]], "sealed"],
+  ["s_0Ae5Jp", "bob", "alt1", "deploy@build-runner", "203.0.113.24", "Nov 27 18:02", "6:40", [["download", "sftp ↓3"]], "sealed"],
+  ["s_2Xk7Lm", "dave", "alt3", "root@ledger", "203.0.113.80", "Nov 27 16:47", "1:58:00", [["term", "shell"]], "terminated"],
+];
+const initials = u => u.slice(0, 2).toUpperCase();
+function renderLive() {
+  $("#liveGrid").innerHTML = LIVE.map(s => `
+    <div class="card live${s.ended ? " ended" : ""}" data-live="${s.id}">
+      <div class="row1"><span class="rec">${s.ended ? "ENDED" : '<span class="dot live"></span>REC'}</span><code>${s.l}@${s.t}</code><span class="dur" data-start="${at(s.st)}">${dur((now() - at(s.st)) / 1000)}</span></div>
+      <div class="meta"><span class="who"><span class="avatar ${s.av}" style="width:20px;height:20px;font-size:9.5px">${initials(s.u)}</span>${s.u}</span><span class="mono">${s.ip}</span><span>${s.via}</span><span class="mono">${s.id}</span></div>
+      <div class="chips">${s.ch.map(([i, l]) => `<span class="chn">${icon(i)}${l}</span>`).join("")}</div>
+      <div class="acts">${s.ended ? `<span class="muted" style="font-size:12.5px">Terminated by alice · audit #48 214</span>` : `<button class="btn sm" type="button" data-watch="${s.id}">${icon("eye")}Watch</button><button class="btn sm danger admin-only" type="button" data-kill="${s.id}">${icon("stop")}Terminate</button>`}</div>
+    </div>`).join("");
+  const n = LIVE.filter(s => !s.ended).length; $("#liveSub").textContent = `${n} sessions · durations update every second`; $("#liveCount").textContent = `${n} live`;
+}
+$("#liveGrid").addEventListener("click", e => {
+  const w = e.target.closest("[data-watch]"), k = e.target.closest("[data-kill]");
+  if (w) { const s = LIVE.find(x => x.id === w.dataset.watch); openTerminal(s.t, s.l, s.u); }
+  if (k) {
+    if (k.dataset.armed) { const s = LIVE.find(x => x.id === k.dataset.kill); s.ended = true; renderLive(); toast(`${s.id} terminated · ${s.u} sees “Session ended by an administrator”`, "stop"); }
+    else { k.dataset.armed = "1"; k.innerHTML = icon("stop") + "Confirm terminate"; setTimeout(() => { if (k.isConnected) { delete k.dataset.armed; k.innerHTML = icon("stop") + "Terminate"; } }, 3000); }
+  }
+});
+$("#histBody").innerHTML = HIST.map(([id, u, av, l, ip, st, d, ch, rec]) => `
+  <tr class="click" data-sess="${id}"><td><code>${id}</code></td><td><span class="who"><span class="avatar ${av}" style="width:22px;height:22px;font-size:10px">${initials(u)}</span>${u}</span></td><td><code>${l}</code></td><td class="mono muted">${ip}</td><td class="num">${st}</td><td class="num">${d}</td>
+  <td><span class="chips">${ch.map(([i, x]) => `<span class="chn">${icon(i)}${x}</span>`).join("")}</span></td>
+  <td>${rec === "sealed" ? `<span class="badge seal">${icon("seal")}Sealed</span>` : `<span class="badge warn">${icon("seal")}Sealed · terminated</span>`}</td></tr>`).join("");
+$("#histBody").addEventListener("click", e => { if (e.target.closest("tr")) location.hash = "session"; });
+enter.sessions = renderLive;
+setInterval(() => { $$("[data-start]").forEach(el => { if (!el.closest(".ended")) el.textContent = dur((now() - +el.dataset.start) / 1000); }); }, 1000);
+
+/* ---------- session player ---------- */
+const F = []; const DUR = 204;
+const out = (t, text, c = "") => F.push({ t, text, c });
+const typ = (t, s, sp = 0.075) => { [...s].forEach((ch, i) => out(t + i * sp + (i % 7 === 3 ? 0.06 : 0), ch)); return t + s.length * sp + 0.1; };
+const PR = "root@db01:~# ";
+(function build() {
+  out(0, "Welcome to Ubuntu 24.04.1 LTS (GNU/Linux 6.8.0-49-generic x86_64)\n", "d");
+  out(0.05, "Ferret", "a"); out(0.05, " · session s_7Hc2Qm is recorded · policy prod-db-oncall\n\n", "d");
+  out(0.6, PR, "p"); let t = typ(1.4, "uptime");
+  out(t + 0.2, "\n 14:21:14 up 41 days,  3:07,  1 user,  load average: 0.42, 0.37, 0.31\n");
+  out(2.9, PR, "p"); t = typ(3.6, 'sudo -u postgres psql -c "select count(*) from pg_stat_activity;"', 0.06);
+  out(t + 0.8, "\n count \n-------\n   392\n(1 row)\n\n");
+  out(t + 0.9, PR, "p"); t = typ(t + 4, "grep max_client_conn /etc/pgbouncer/pgbouncer.ini");
+  out(t + 0.2, "\nmax_client_conn = 400\n");
+  out(t + 0.3, PR, "p");
+  t = typ(44, "grep max_client_conn /etc/pgbouncer/pgbouncer.ini");
+  out(t + 0.2, "\nmax_client_conn = 800\n"); out(t + 0.3, PR, "p");
+  t = typ(70, "systemctl restart pgbouncer"); out(t + 1.4, "\n"); out(t + 1.45, PR, "p");
+  t = typ(78, "systemctl status pgbouncer --no-pager | head -3", 0.06);
+  out(t + 0.5, "\n"); out(t + 0.5, "●", "g"); out(t + 0.5, " pgbouncer.service - connection pooler for PostgreSQL\n     Loaded: loaded (/usr/lib/systemd/system/pgbouncer.service; enabled)\n     Active: ");
+  out(t + 0.5, "active (running)", "g"); out(t + 0.5, " since Sat 2026-11-28 14:22:24 UTC; 9s ago\n"); out(t + 0.6, PR, "p");
+  t = typ(150, "journalctl -u pgbouncer -n 3 --no-pager -o cat", 0.06);
+  out(t + 0.6, "\nkernel file descriptor limit: 65536 (hard: 524288); max_client_conn: 800\nlistening on 127.0.0.1:6432\nprocess up: PgBouncer 1.23.1, libevent 2.1.12-stable\n");
+  out(t + 0.7, PR, "p"); t = typ(201, "exit"); out(t + 0.3, "\nlogout\n"); out(t + 0.5, "Connection to db01 closed.\n", "d");
+})();
+F.sort((a, b) => a.t - b.t);
+const PEV = [
+  { t: 0, ic: "term", c: "var(--term-accent)", h: "Shell channel opened", d: "pty xterm-256color 132×38" },
+  { t: 38.2, ic: "file", c: "var(--h4)", h: "SFTP subsystem opened", d: "channel 1" },
+  { t: 41.4, ic: "upload", c: "var(--term-warn)", h: "SFTP upload", d: "/etc/pgbouncer/pgbouncer.ini · 2.1 KB · sha256 " + fhash("pgb").slice(0, 8) },
+  { t: 72.0, ic: "fwd", c: "var(--h6)", h: "Local port-forward", d: "localhost:5432 → 127.0.0.1:5432" },
+  { t: 204, ic: "stop", c: "var(--term-dim)", h: "Session closed", d: "exit status 0 · 48.2 KB recorded" },
+];
+let pt = 0, playing = false, speed = 1, lastRaf = 0, lastIdx = -1;
+function renderPlayer(scroll = true) {
+  let i = 0, html = ""; while (i < F.length && F[i].t <= pt) { const f = F[i]; html += f.c ? `<span class="${f.c}">${esc(f.text)}</span>` : esc(f.text); i++; }
+  const term = $("#pTerm");
+  if (i !== lastIdx) { term.innerHTML = html + (pt < DUR ? `<span class="cur"></span>` : ""); lastIdx = i; if (scroll) term.scrollTop = term.scrollHeight; }
+  const p = Math.min(1, pt / DUR);
+  $("#pFill").style.transform = `scaleX(${p})`; $("#pHead").style.left = (p * 100) + "%";
+  $("#pCur").textContent = dur(pt); $("#pTrack").setAttribute("aria-valuenow", String(Math.floor(pt)));
+  let cur = -1; PEV.forEach((e, k) => { if (e.t <= pt) cur = k; });
+  $$("#pEvents button").forEach((b, k) => b.classList.toggle("cur", k === cur));
+}
+function setPlay(v) { playing = v; $("#pPlay").innerHTML = icon(v ? "pause" : "play"); $("#pPlay").setAttribute("aria-label", v ? "Pause" : "Play"); if (v) { if (pt >= DUR) pt = 0; lastRaf = performance.now(); requestAnimationFrame(loop); } }
+function loop(ts) {
+  if (!playing || current !== "session") { playing = false; setPlayIcon(); return; }
+  const dt = (ts - lastRaf) / 1000; lastRaf = ts; const prev = pt; pt += dt * speed;
+  const next = F.find(f => f.t > pt); if (next && next.t - pt > 2.5) pt = next.t - 1.2; /* skip idle */
+  PEV.forEach((e, k) => { if (e.t > prev && e.t <= pt) { const m = $$("#pTrack .mk")[k]; if (m) { m.classList.remove("hit"); void m.offsetWidth; m.classList.add("hit"); } } });
+  if (pt >= DUR) { pt = DUR; playing = false; }
+  renderPlayer(); if (playing) requestAnimationFrame(loop); else setPlayIcon();
+}
+function setPlayIcon() { $("#pPlay").innerHTML = icon(playing ? "pause" : "play"); }
+function seek(t) { pt = Math.max(0, Math.min(DUR, t)); lastIdx = -1; renderPlayer(); }
+$("#pPlay").addEventListener("click", () => setPlay(!playing));
+$("#pTrack").addEventListener("click", e => { if (e.target.closest(".mk")) return; const r = e.currentTarget.getBoundingClientRect(); seek((e.clientX - r.left) / r.width * DUR); });
+$("#pTrack").addEventListener("keydown", e => { if (e.key === "ArrowRight") seek(pt + 5); if (e.key === "ArrowLeft") seek(pt - 5); if (e.key === " ") { e.preventDefault(); setPlay(!playing); } });
+$("#pSpeed").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; speed = +b.dataset.s; $$("#pSpeed button").forEach(x => x.setAttribute("aria-pressed", String(x === b))); });
+$("#pTrack").insertAdjacentHTML("beforeend", PEV.map((e, k) => `<button class="mk" type="button" style="left:${e.t / DUR * 100}%;--c:${e.c}" data-k="${k}" aria-label="${e.h} at ${dur(e.t)}" title="${dur(e.t)} · ${e.h}"></button>`).join(""));
+$("#pTrack").addEventListener("click", e => { const m = e.target.closest(".mk"); if (m) seek(PEV[+m.dataset.k].t + 0.3); });
+$("#pEvents").innerHTML = PEV.map((e, k) => `<li><button type="button" data-k="${k}" style="--c:${e.c.replace("--term-accent", "--accent").replace("--term-warn", "--warn").replace("--term-dim", "--fg-subtle")}"><span class="t">${dur(e.t)}</span>${icon(e.ic)}<span>${e.h}<small>${esc(e.d)}</small></span></button></li>`).join("");
+$("#pEvents").addEventListener("click", e => { const b = e.target.closest("button"); if (b) seek(PEV[+b.dataset.k].t + 0.3); });
+const castHash = fhash("s_7Hc2Qm.cast");
+$("#pInt").innerHTML = `<dt>Recording</dt><dd>${hashChip(castHash, "SHA256")}</dd><dt>In chain</dt><dd><code>session.end</code> · event #48 199</dd><dt>Signed by</dt><dd><span class="badge seal">${icon("seal")}checkpoint #48 200</span></dd><dt>S3 copy</dt><dd>identical · Object Lock until 2028-01-02</dd>`;
+$("#pDetails").innerHTML = `<dt>User</dt><dd>alice <span class="subtle">· Example SSO · groups sre, oncall</span></dd><dt>Source</dt><dd><code>198.51.100.7</code> · OpenSSH_9.9 · ProxyJump</dd>
+  <dt>Policy</dt><dd><code>prod-db-oncall</code></dd><dt>Certificate</dt><dd><code>0x3e77b410</code> · principal root · 5 min, renewed ×1</dd>
+  <dt>Target</dt><dd><code>db01</code> · 10.42.42.11 · host key ${fpChip(TARGETS.db01.fp)}</dd><dt>Traffic</dt><dd class="num">↑ 3.4 KB · ↓ 44.8 KB</dd>`;
+enter.session = () => { lastIdx = -1; pt = 0; renderPlayer(); setPlay(!RM.matches); };
+
+/* ---------- audit log ---------- */
+const CAT = { auth: ["Auth", "var(--h5)"], session: ["Sessions", "var(--h3)"], transfer: ["Transfers", "var(--h1)"], config: ["Config", "var(--h6)"], integrity: ["Integrity", "var(--seal)"] };
+const RAW = [
+  ["14:09:51", "session.start", "bob", "deploy@hydra", "s_9QwT1x · staging-dev · 203.0.113.24", "session"],
+  ["14:09:52", "channel.open", "bob", "deploy@hydra", "shell · pty xterm-256color", "session"],
+  ["14:11:03", "access.request.create", "dave", "root@ledger", "“INC-2291 reconcile job stuck” · 2 h", "auth"],
+  ["14:12:40", "portforward.open", "bob", "deploy@hydra", "L 8443 → 127.0.0.1:8443", "transfer"],
+  ["14:14:05", "auth.login.success", "carol", "web", "Example SSO · passkey · role auditor", "auth"],
+  ["14:14:31", "recording.view", "carol", "s_3Lp9Df", "auditor opened a recording", "auth"],
+  ["14:18:22", "policy.update", "alice", "prod-db-oncall", "added source 192.0.2.0/24", "config"],
+  ["14:21:53", "sftp.upload", "alice", "root@db01", "/etc/pgbouncer/pgbouncer.ini · 2.1 KB", "transfer"],
+  ["14:22:24", "portforward.open", "alice", "root@db01", "L 5432 → 127.0.0.1:5432", "transfer"],
+  ["14:24:36", "session.end", "alice", "root@db01", "s_7Hc2Qm · 3:24 · cast sha256 " + castHash.slice(0, 8), "session"],
+  ["14:24:40", "checkpoint.sign", "ferret", "#48 101–#48 200", "Ed25519 · key ferret-audit-2026", "integrity"],
+  ["14:25:10", "seal.rotate", "ferret", "epoch 1 422", "previous key erased", "integrity"],
+  ["14:25:48", "session.end", "bob", "deploy@hydra", "s_9QwT1x · 15:57", "session"],
+  ["14:26:02", "sink.retry", "ferret", "webhook", "HTTP 503 · attempt 1 of 10", "integrity"],
+  ["14:27:19", "auth.login.failure", "unknown", "web", "local account “admin” · 192.0.2.201 · wrong password", "auth"],
+  ["14:27:44", "auth.login.failure", "unknown", "web", "local account “admin” · 192.0.2.201 · rate limited", "auth"],
+  ["14:28:51", "auth.ssh.request", "alice", "root@db01", "198.51.100.7 · ProxyJump · browser confirmation", "auth"],
+  ["14:29:20", "auth.ssh.confirm", "alice", "root@db01", "passkey · code T4P-9ZL", "auth"],
+  ["14:29:20", "cert.issue", "ferret", "alice", "principal root · 5 min · serial 0x3f1a9c02", "auth"],
+  ["14:29:21", "session.start", "alice", "root@db01", "s_8Kd4Vb · prod-db-oncall", "session"],
+  ["14:29:21", "channel.open", "alice", "root@db01", "shell · pty xterm-256color", "session"],
+  ["14:30:58", "session.start", "erin", "ubuntu@build-runner", "s_2Mn7Rc · staging-dev · 192.0.2.50", "session"],
+  ["14:31:40", "channel.open", "erin", "ubuntu@build-runner", "exec “systemctl status runner”", "session"],
+  ["14:32:07", "sink.retry", "ferret", "webhook", "HTTP 503 · attempt 3 of 10", "integrity"],
+];
+const GENESIS_PREV = fhash("event-48189");
+const EV = [];
+function pushEvent([ts, type, actor, obj, text, cat]) {
+  const prev = EV.length ? EV[EV.length - 1].hash : GENESIS_PREV; const seq = 48190 + EV.length;
+  const canon = { seq, ts: `2026-11-28T${ts}.${String(fnv(type + seq) % 1000).padStart(3, "0")}Z`, type, actor, object: obj, detail: text, prev };
+  const e = { seq, ts, type, actor, obj, text, cat, prev, canon, hash: fhash(prev + JSON.stringify(canon)) };
+  EV.push(e); return e;
+}
+RAW.forEach(pushEvent);
+let aFilter = "all", aSel = null;
+$("#auditFilters").innerHTML = `<button class="fchip" type="button" data-f="all" aria-pressed="true">All</button>` + Object.entries(CAT).map(([k, [l, c]]) => `<button class="fchip" type="button" data-f="${k}" aria-pressed="false"><span class="dot" style="--c:${c}"></span>${l}</button>`).join("");
+$("#auditFilters").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; aFilter = b.dataset.f; $$("#auditFilters button").forEach(x => x.setAttribute("aria-pressed", String(x === b))); renderAudit(); });
+$("#aSearch").addEventListener("input", () => renderAudit());
+function evRow(e, isNew) {
+  const [, c] = CAT[e.cat]; const fail = e.type.endsWith("failure"), retry = e.type === "sink.retry";
+  const node = e.type === "checkpoint.sign" || e.type === "seal.rotate" ? icon("seal") : `<i style="--c:${fail ? "var(--err)" : retry ? "var(--warn)" : c}"></i>`;
+  return `<div class="ev${isNew ? " new" : ""}" role="option" tabindex="0" data-seq="${e.seq}" aria-selected="${aSel === e.seq}">
+    <span class="node">${node}</span><span class="seq">#${sep(e.seq)}</span><span class="ts">${e.ts}</span>
+    <span class="what"><code style="--c2:${fail ? "var(--err)" : retry ? "var(--warn)" : "var(--fg)"}">${e.type}</code><span>${esc(e.obj)} · ${esc(e.text)}</span></span>
+    <span class="act">${e.actor === "ferret" ? `<span class="subtle">system</span>` : e.actor === "unknown" ? `<span class="subtle">anonymous</span>` : `<span class="avatar ${{ bob: "alt1", carol: "alt2", dave: "alt3", erin: "alt4" }[e.actor] || ""}" style="width:20px;height:20px;font-size:9.5px">${initials(e.actor)}</span>${e.actor}`}</span></div>`;
+}
+function visible() { const q = $("#aSearch").value.trim().toLowerCase(); return EV.filter(e => (aFilter === "all" || e.cat === aFilter) && (!q || [e.type, e.actor, e.obj, e.text, String(e.seq)].join(" ").toLowerCase().includes(q))).reverse(); }
+function renderAudit(newSeq) {
+  const v = visible(); $("#aList").innerHTML = v.map(e => evRow(e, e.seq === newSeq)).join("") || `<div class="card-b muted">No events match. Clear the search or pick another category.</div>`;
+  $("#aCount").textContent = `${v.length} of ${sep(EV[EV.length - 1].seq)} events`;
+}
+$("#aList").addEventListener("click", e => { const r = e.target.closest(".ev"); if (r) selectEvent(+r.dataset.seq); });
+$("#aList").addEventListener("keydown", e => { const r = e.target.closest(".ev"); if (r && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); selectEvent(+r.dataset.seq); } });
+function jsonHtml(o) { return esc(JSON.stringify(o, null, 2)).replace(/&quot;([a-z]+)&quot;:/g, '<span class="k">"$1"</span>:'); }
+function selectEvent(seq, openPanel = true) {
+  aSel = seq; $$("#aList .ev").forEach(r => r.setAttribute("aria-selected", String(+r.dataset.seq === seq)));
+  const e = EV.find(x => x.seq === seq); if (!e) return; const i = EV.indexOf(e); const p = EV[i - 1]; const covered = seq <= 48200;
+  const d = $("#aDetail");
+  d.innerHTML = `<div class="card-h"><div style="min-width:0"><div class="label">Event #${sep(e.seq)}</div><h2 class="mono" style="font-weight:500;margin-top:3px">${e.type}</h2></div>
+      <button class="btn ghost icon close-d" type="button" id="aClose" aria-label="Close">${icon("x")}</button></div>
+    <div class="card-b">
+      <dl class="kv"><dt>Time</dt><dd class="mono">${e.canon.ts}</dd><dt>Actor</dt><dd>${e.actor === "ferret" ? "Ferret (system)" : e.actor === "unknown" ? "anonymous" : `${e.actor} <span class="subtle">· Example SSO</span>`}</dd>
+        <dt>Object</dt><dd><code>${esc(e.obj)}</code></dd><dt>Detail</dt><dd>${esc(e.text)}</dd></dl>
+      <div style="display:grid;gap:10px"><div class="label">Position in chain</div>
+        <div class="chainpos">
+          <span class="lk">${icon("link")}</span><div class="lab"><small>Previous · ${p ? `<a href="#audit" data-jump="${p.seq}">#${sep(p.seq)}</a>` : "#48 189"}</small>${hashChip(e.prev, "PREV")}</div>
+          <span class="lk me">${icon("link")}</span><div class="lab"><small>This event · #${sep(e.seq)} · SHA-256 over canonical JSON incl. prev</small>${hashChip(e.hash, "HASH")}</div>
+          <span class="lk" style="color:var(--seal)">${icon("seal")}</span><div class="lab"><small>${covered ? "Signed by checkpoint" : "Next checkpoint"}</small>${covered ? `<span class="badge seal" style="justify-self:start">${icon("seal")}#48 200 · Ed25519 · 14:24:40</span>` : `<span class="badge" style="justify-self:start">${icon("clock")}at #48 300 or 14:34:40, whichever first</span>`}</div>
+        </div></div>
+      <div style="display:grid;gap:8px"><div class="label">Canonical record</div><pre class="json">${jsonHtml(e.canon)}</pre></div>
+      <div style="display:grid;gap:12px"><button class="btn" type="button" id="aVerify">${icon("link")}Verify inclusion</button><ol class="xpath" id="aVerOut"></ol></div>
+    </div>`;
+  d.classList.remove("closed");
+  if (openPanel && matchMedia("(max-width: 1180px)").matches && !$("#aScrim")) { const s = document.createElement("div"); s.className = "scrim"; s.id = "aScrim"; s.addEventListener("click", closeDetail); document.body.appendChild(s); }
+  $("#aClose").addEventListener("click", closeDetail);
+  $$("[data-jump]", d).forEach(a => a.addEventListener("click", ev => { ev.preventDefault(); selectEvent(+a.dataset.jump); }));
+  $("#aVerify").addEventListener("click", () => {
+    const steps = [["ok", "Hash recomputed", "matches stored hash " + e.hash.slice(0, 8) + "…"], ["ok", "Linked to previous event", "prev equals hash of #" + sep(seq - 1)],
+      covered ? ["ok", "Checkpoint signature valid", "#48 200 · ferret-audit-2026 · Ed25519"] : ["warn", "Not yet signed", "chain verified up to head #" + sep(EV[EV.length - 1].seq) + "; signature follows at next checkpoint"],
+      ["ok", "Seal valid for epoch 1 422", "forward-secure MAC checks out"],
+      covered ? ["ok", "S3 Object Lock copy identical", "audit/2026/11/28/048101-048200.jsonl.zst"] : ["skip", "S3 copy pending", "exported together with the next checkpoint"]];
+    const o = $("#aVerOut"); o.innerHTML = "";
+    steps.forEach(([s, h, t], k) => setTimeout(() => { const li = document.createElement("li"); li.className = s + " in"; li.innerHTML = `<span class="si">${icon(s === "ok" ? "check" : s === "warn" ? "clock" : "dash")}</span><div><h4>${h}</h4><p class="mono" style="font-size:12px">${t}</p></div>`; o.appendChild(li); }, RM.matches ? 0 : k * 180));
+  });
+}
+function closeDetail() { $("#aDetail").classList.add("closed"); $("#aScrim")?.remove(); }
+$("#exportBtn").addEventListener("click", () => toast("Export: JSONL with hashes and checkpoint signatures, verifiable offline with ferret audit verify", "download"));
+const LIVE_FEED = [
+  ["channel.open", "alice", "postgres@db02", "shell · browser terminal", "session"],
+  ["sftp.download", "erin", "ubuntu@build-runner", "/var/log/runner/job-5521.log · 88 KB", "transfer"],
+  ["auth.login.success", "bob", "web", "Example SSO · TOTP", "auth"],
+  ["channel.open", "alice", "root@db01", "exec “pg_isready”", "session"],
+  ["session.end", "erin", "ubuntu@build-runner", "s_2Mn7Rc · 2:04", "session"],
+];
+let feedI = 0;
+setInterval(() => {
+  if (current !== "audit" || feedI >= LIVE_FEED.length) return;
+  const [type, actor, obj, text, cat] = LIVE_FEED[feedI++];
+  const e = pushEvent([hms(now()), type, actor, obj, text, cat]);
+  const hs = $("#headSeq"); if (hs) hs.textContent = "#" + sep(e.seq);
+  renderAudit(e.seq);
+}, 7000);
+enter.audit = () => { renderAudit(); if (aSel == null) selectEvent(48207, false); else selectEvent(aSel, false); if (matchMedia("(max-width: 1180px)").matches) closeDetail(); };
+
+/* ---------- integrity ---------- */
+let broken = false, verifying = false;
+const ckHash = fhash("checkpoint-48200"), headHash = () => EV[EV.length - 1].hash;
+function renderIntegrity() {
+  const hero = $("#iHero");
+  hero.classList.toggle("bad", broken);
+  hero.innerHTML = broken ? `
+    <div class="emblem"><svg class="ring" viewBox="0 0 92 92"><circle cx="46" cy="46" r="42" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="6 5" opacity=".5"/></svg>${icon("broken")}</div>
+    <div><div class="label" style="color:var(--err)">Alert since 14:32:41 UTC</div><h1>Chain broken at #48 091</h1>
+      <p>The content of event #48 091 no longer matches its stored hash. Everything after it is still recorded and linked, but cannot be proven until an auditor resolves the break.</p></div>` : `
+    <div class="emblem"><svg class="ring" viewBox="0 0 92 92"><circle cx="46" cy="46" r="42" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="6 5" opacity=".45"/><circle cx="46" cy="46" r="34" fill="none" stroke="currentColor" stroke-width="1" opacity=".25"/></svg>${icon("link")}</div>
+    <div><div class="label" style="color:var(--ok)">Verified continuously</div><h1>Audit chain intact</h1>
+      <p><span class="num">${sep(EV[EV.length - 1].seq)}</span> events since 2026-03-02, every link checked up to the head. Last full re-verification today at 02:00 UTC took 41 s.</p></div>`;
+  $("#iFacts").innerHTML = `
+    <div class="card fact"><span class="label">Head</span><span class="v num">#${sep(EV[EV.length - 1].seq)}</span>${hashChip(headHash())}<small>appended ${hms(now() - 20000)} UTC</small></div>
+    <div class="card fact"><span class="label">Last checkpoint</span><span class="v num">${icon("seal")}#48 200</span>${hashChip(ckHash, "SIG")}<small>Ed25519 · key ferret-audit-2026 · 14:24:40</small></div>
+    <div class="card fact"><span class="label">Seal epoch</span><div class="epoch"><svg viewBox="0 0 40 40"><circle class="bgc" cx="20" cy="20" r="16"/><circle class="fgc" id="epRing" cx="20" cy="20" r="16" stroke-dasharray="100.5" stroke-dashoffset="0"/></svg><div><span class="v num" id="epNum">1 422</span><small>next key in <b class="num" id="epLeft">7:40</b></small></div></div><small>Forward-secure: past keys are erased, so old seals cannot be forged.</small></div>
+    <div class="card fact"><span class="label">Background verifier</span><span class="v">${broken ? `<span class="badge err">${icon("broken")}mismatch</span>` : `<span class="badge ok">${icon("check")}passing</span>`}</span><small id="verLast">last pass ${hms(now() - 38000)} UTC · ${sep(EV[EV.length - 1].seq)} / ${sep(EV[EV.length - 1].seq)} events</small></div>`;
+  const strip = $("#strip");
+  strip.innerHTML = Array.from({ length: 49 }, (_, i) => {
+    const from = 43401 + i * 100, to = i === 48 ? EV[EV.length - 1].seq : from + 99;
+    const cls = i === 48 ? "pend" : broken && i === 46 ? "bad" : broken && i === 47 ? "after" : "ok";
+    return `<div class="seg-c ${cls}" title="#${sep(from)}–#${sep(to)}${i === 48 ? " · open" : " · signed"}"></div>`;
+  }).join("");
+  $("#iBreak").innerHTML = broken ? `<div class="sec-h"><h2 style="color:var(--err)">What changed</h2></div>
+    <div class="card"><div class="card-b break">
+      <div class="cmp"><span class="muted">Stored hash #48 091</span><span>${hashChip(fhash("orig-48091"))}</span><span class="muted">Recomputed</span><span>${hashChip(fhash("tampered-48091"))}</span>
+        <span class="muted">Checkpoint #48 100</span><span><span class="badge seal">${icon("seal")}signature valid</span> <span class="subtle">signed the original hash</span></span>
+        <span class="muted">S3 Object Lock copy</span><span><span class="badge ok">${icon("check")}matches original</span> <span class="subtle">the local database was modified</span></span></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" type="button" data-stub="Side-by-side diff">Compare with S3 copy</button><button class="btn" type="button" data-stub="Evidence bundle">${icon("download")}Export evidence</button><button class="btn primary admin-only" type="button" id="resolveBtn">Acknowledge and restore from S3</button></div>
+    </div></div>` : "";
+  $("#resolveBtn")?.addEventListener("click", () => setBroken(false));
+  const sink = (name, st, kv, ticks, note) => `<div class="card sink"><div class="sh"><span class="dot ${st}"></span><h3>${name}</h3><span class="badge ${st}">${note}</span></div><dl class="kv">${kv}</dl><div class="ticks" aria-label="Last 40 deliveries">${ticks}</div></div>`;
+  const tk = f => Array.from({ length: 40 }, (_, i) => `<i class="${f(i)}"></i>`).join("");
+  $("#sinks").innerHTML =
+    sink("Syslog", "ok", `<dt>Endpoint</dt><dd class="mono">siem.example.com:6514</dd><dt>Transport</dt><dd>RFC 5424 over TLS</dd><dt>Lag</dt><dd class="num">0 events · 2 s ago</dd>`, tk(() => ""), "delivering") +
+    sink("S3 Object Lock", "ok", `<dt>Bucket</dt><dd class="mono">ferret-audit-example</dd><dt>Mode</dt><dd>compliance · 400 days</dd><dt>Last object</dt><dd class="mono" style="font-size:12px">…/048101-048200.jsonl.zst</dd>`, tk(() => ""), "per checkpoint") +
+    sink("Webhook", "warn", `<dt>URL</dt><dd class="mono">hooks.example.com/ferret</dd><dt>Status</dt><dd>HTTP 503 · retry 4 of 10 in <span class="num">40 s</span></dd><dt>Backlog</dt><dd class="num">27 events, kept in order</dd>`, tk(i => i >= 36 ? "w" : ""), "retrying");
+}
+function setBroken(v) {
+  broken = v; $("#alarm").hidden = !v; $("#ipill").classList.toggle("bad", v);
+  $("#ipill").innerHTML = v ? `${icon("broken")}<span class="txt">Chain broken</span><code>#48 091</code>` : `${icon("link")}<span class="txt">Chain intact</span><code id="headSeq">#${sep(EV[EV.length - 1].seq)}</code>`;
+  $("#navIntDot").className = "dot " + (v ? "err" : "ok");
+  $("#tamperBtn").textContent = v ? "Undo simulation" : "Simulate tampering";
+  renderIntegrity(); if (!v) toast("Event #48 091 restored from the S3 copy · chain re-verified", "link");
+}
+$("#tamperBtn").addEventListener("click", () => setBroken(!broken));
+$("#verifyBtn").addEventListener("click", () => {
+  if (verifying) return; verifying = true;
+  const cells = $$("#strip .seg-c"); cells.forEach(c => { if (!c.classList.contains("pend")) c.className = "seg-c"; });
+  const vis = cells.filter(c => c.offsetParent !== null);
+  const stopAt = broken ? cells.length - 3 : cells.length - 1;
+  const step = RM.matches ? 0 : 28;
+  cells.forEach((c, i) => setTimeout(() => {
+    if (i > stopAt) return;
+    if (i === stopAt && broken) { c.className = "seg-c bad"; cells[i + 1].className = "seg-c after"; verifying = false; toast("Verification stopped: #48 091 does not match its hash", "broken"); return; }
+    if (i === cells.length - 1) { verifying = false; $("#verLast").textContent = `last pass ${hms(now())} UTC · ${sep(EV[EV.length - 1].seq)} / ${sep(EV[EV.length - 1].seq)} events`; toast("Chain verified · 48 checkpoints, head included", "link"); return; }
+    c.className = "seg-c ok scan"; if (vis.includes(c)) c.classList.add("stamp"); setTimeout(() => c.classList.remove("scan", "stamp"), 260);
+  }, i * step));
+});
+let epoch = 1422; const epStart = at("14:25:10"), EP = 15 * 60 * 1000;
+setInterval(() => {
+  const r = $("#epRing"); if (!r) return;
+  let el = now() - epStart - (epoch - 1422) * EP; if (el >= EP) { epoch++; el -= EP; $("#epNum").textContent = sep(epoch); }
+  r.setAttribute("stroke-dashoffset", String(100.5 * (el / EP))); $("#epLeft").textContent = dur((EP - el) / 1000);
+}, 1000);
+enter.integrity = renderIntegrity;
+
+/* ---------- policies ---------- */
+const USERS = {
+  alice: { groups: ["sre", "oncall", "db-owners"], mfa: 6, mfaText: "passkey 6 min ago" },
+  bob: { groups: ["developers"], mfa: 125, mfaText: "TOTP 2 h 5 min ago" },
+  carol: { groups: ["auditors"], mfa: 18, mfaText: "passkey 18 min ago" },
+  dave: { groups: ["contractors"], mfa: 21, mfaText: "passkey 21 min ago" },
+};
+const tagsOf = n => TARGETS[n].tags;
+const RULES = [
+  { id: "prod-db-oncall", groups: ["sre"], sel: ["env:prod", "role:db", "!pci"], m: t => t.includes("env:prod") && t.includes("role:db") && !t.includes("pci"), logins: ["root", "postgres"], mfa: 15, cidr: ["198.51.100.0/24", "192.0.2.0/24"], hours: [6, 23] },
+  { id: "prod-web-sre", groups: ["sre"], sel: ["env:prod", "role:web"], m: t => t.includes("env:prod") && t.includes("role:web"), logins: ["root", "deploy"], mfa: 15 },
+  { id: "pci-ledger", groups: ["sre", "contractors"], sel: ["pci"], m: t => t.includes("pci"), logins: ["readonly", "root"], mfa: 15, approval: "1 of db-owners", max: "2 h" },
+  { id: "staging-dev", groups: ["developers", "sre"], sel: ["env:staging", "| env:ci"], m: t => t.includes("env:staging") || t.includes("env:ci"), logins: ["deploy", "ubuntu"], mfa: 60 },
+];
+const selHtml = s => s.map(x => x.startsWith("!") ? `<span class="subtle">not</span> ${tagHtml(x.slice(1))}` : x.startsWith("| ") ? `<span class="subtle">or</span> ${tagHtml(x.slice(2))}` : tagHtml(x)).join(" ");
+$("#rules").innerHTML = RULES.map(r => `<div class="card rule" data-rule="${r.id}"><div class="rh"><code>${r.id}</code><span class="badge ok">active</span><button class="btn sm ghost admin-only" type="button" data-stub="Rule editor">Edit</button></div>
+  <div class="sent">Groups ${r.groups.map(g => `<span class="tag"><b>${g}</b></span>`).join(" ")} may log in as ${r.logins.map(l => `<code>${l}</code>`).join(", ")} on ${selHtml(r.sel)}
+  <br><span class="subtle">if</span> MFA ≤ ${r.mfa} min${r.cidr ? ` <span class="subtle">·</span> source in ${r.cidr.map(c => `<code>${c}</code>`).join(", ")}` : ""}${r.hours ? ` <span class="subtle">·</span> ${pad(r.hours[0])}:00–${pad(r.hours[1])}:00 UTC` : ""}${r.approval ? ` <span class="subtle">·</span> <span class="badge warn">approval ${r.approval}, max ${r.max}</span>` : ""}</div></div>`).join("") +
+  `<div class="card rule"><div class="rh"><code>default</code><span class="badge err">deny</span></div><div class="sent">Everything no rule allows is denied and logged as <code>auth.ssh.denied</code>.</div></div>`;
+$("#sTarget").innerHTML = Object.keys(TARGETS).map(n => `<option${n === "db01" ? " selected" : ""}>${n}</option>`).join("");
+const PRESETS = [["alice", "root", "db01", "198.51.100.7", "14:32"], ["bob", "postgres", "db01", "203.0.113.24", "14:32"], ["dave", "root", "ledger", "203.0.113.80", "14:32"], ["bob", "deploy", "hydra", "203.0.113.24", "14:32"], ["alice", "root", "db01", "203.0.113.99", "14:32"], ["alice", "postgres", "db02", "198.51.100.7", "23:40"]];
+$("#presets").innerHTML = `<span class="label" style="align-self:center;margin-right:4px">Try</span>` + PRESETS.map((p, i) => `<button class="fchip" type="button" data-p="${i}">${p[0]} → ${p[1]}@${p[2]}${p[4] !== "14:32" ? " at " + p[4] : p[3] === "203.0.113.99" ? " from 203.0.113.99" : ""}</button>`).join("");
+$("#presets").addEventListener("click", e => { const b = e.target.closest("[data-p]"); if (!b) return; const [u, l, t, ip, tm] = PRESETS[+b.dataset.p]; $("#sUser").value = u; $("#sLogin").value = l; $("#sTarget").value = t; $("#sIp").value = ip; $("#sTime").value = tm; simulate(); });
+function ip2n(ip) { const p = ip.split(".").map(Number); return p.length === 4 && p.every(x => x >= 0 && x <= 255) ? ((p[0] << 24) >>> 0) + (p[1] << 16) + (p[2] << 8) + p[3] : NaN; }
+function inCidr(ip, c) { const [b, m] = c.split("/"); const mask = m === "0" ? 0 : (~0 << (32 - +m)) >>> 0; return (ip2n(ip) & mask) >>> 0 === (ip2n(b) & mask) >>> 0; }
+function evaluate(user, login, tn, ip, time) {
+  const u = USERS[user], t = tagsOf(tn), steps = [];
+  steps.push({ s: "ok", h: "Identity", d: `<b>${user}</b> via Example SSO. Groups from the <code>groups</code> claim: ${u.groups.map(g => `<span class="tag"><b>${g}</b></span>`).join(" ")}` });
+  const tR = RULES.filter(r => r.m(t)), gR = tR.filter(r => r.groups.some(g => u.groups.includes(g)));
+  if (!gR.length) {
+    steps.push({ s: "fail", h: "Matching rules", d: tR.length ? `${tR.map(r => `<code>${r.id}</code>`).join(", ")} cover <code>${tn}</code> but need group ${[...new Set(tR.flatMap(r => r.groups))].map(g => `<span class="tag"><b>${g}</b></span>`).join(" ")}. ${user} is in none of them.` : `No rule covers <code>${tn}</code> (${t.map(tagHtml).join(" ")}).` });
+    return { steps, dec: "deny", h: "Denied", p: "No rule grants this access, so the default deny applies. Ferret logs the attempt as auth.ssh.denied." };
+  }
+  steps.push({ s: "ok", h: "Matching rules", d: `${gR.map(r => `<code>${r.id}</code>`).join(", ")} covers <code>${tn}</code> (${t.map(tagHtml).join(" ")}) for group ${gR[0].groups.filter(g => u.groups.includes(g)).map(g => `<span class="tag"><b>${g}</b></span>`).join(" ")}`, rule: gR[0].id });
+  const lR = gR.filter(r => r.logins.includes(login));
+  if (!lR.length) {
+    steps.push({ s: "fail", h: "Login user", d: `<code>${esc(login)}</code> is not allowed. ${user} may use ${[...new Set(gR.flatMap(r => r.logins))].map(l => `<code>${l}</code>`).join(", ")} on ${tn}.` });
+    return { steps, dec: "deny", h: "Denied", p: `Try ${gR[0].logins[0]}@${tn}, or ask an admin to extend ${gR[0].id}.` };
+  }
+  const r = lR[0];
+  steps.push({ s: "ok", h: "Login user", d: `<code>${esc(login)}</code> is allowed by <code>${r.id}</code>`, rule: r.id });
+  const c = [];
+  c.push(u.mfa <= r.mfa ? ["ok", `MFA within ${r.mfa} min: ${u.mfaText}`] : ["warn", `MFA older than ${r.mfa} min (${u.mfaText}). Ferret asks for a fresh factor at login.`]);
+  if (r.cidr) { const hit = r.cidr.find(x => inCidr(ip, x)); c.push(hit ? ["ok", `Source <code>${esc(ip)}</code> is in <code>${hit}</code>`] : ["fail", `Source <code>${esc(ip)}</code> is outside ${r.cidr.map(x => `<code>${x}</code>`).join(", ")}`]); }
+  if (r.hours) { const h = parseInt(time, 10); const ok = h >= r.hours[0] && h < r.hours[1]; c.push(ok ? ["ok", `${esc(time)} UTC is inside ${pad(r.hours[0])}:00–${pad(r.hours[1])}:00`] : ["fail", `${esc(time)} UTC is outside ${pad(r.hours[0])}:00–${pad(r.hours[1])}:00`]); }
+  if (r.approval) c.push(["warn", `Needs approval from ${r.approval}; access for at most ${r.max}`]);
+  const worst = c.some(x => x[0] === "fail") ? "fail" : c.some(x => x[0] === "warn") ? "warn" : "ok";
+  steps.push({ s: worst, h: "Conditions", list: c, rule: r.id });
+  if (worst === "fail") return { steps, dec: "deny", h: "Denied by a condition", p: `${r.id} would allow ${login}@${tn}, but a condition is not met. The attempt is logged as auth.ssh.denied with this explanation.` };
+  if (r.approval) return { steps, dec: "wait", h: "Allowed after approval", p: `Ferret creates an access request for ${r.approval}. After approval, ${user} gets a grant for ${r.max}; the certificate never outlives it.` };
+  if (worst === "warn") return { steps, dec: "wait", h: "Allowed after MFA step-up", p: `${user} confirms with a fresh passkey or TOTP, then receives a certificate for ${login}.` };
+  return { steps, dec: "allow", h: "Allowed", p: `Certificate: principal ${login} · valid 5 min, renewed while active · permit-pty, permit-port-forwarding · source-address ${esc(ip)}/32 · recorded.` };
+}
+let simT = [];
+function simulate() {
+  simT.forEach(clearTimeout); simT = [];
+  const res = evaluate($("#sUser").value, $("#sLogin").value.trim() || "root", $("#sTarget").value, $("#sIp").value.trim(), $("#sTime").value || "14:32");
+  const ol = $("#sSteps"); ol.innerHTML = ""; $("#sDecision").innerHTML = "";
+  $$(".rule").forEach(x => x.classList.remove("hl"));
+  const all = [...res.steps]; const names = ["Identity", "Matching rules", "Login user", "Conditions"];
+  names.slice(all.length).forEach(h => all.push({ s: "skip", h, d: "not evaluated" }));
+  const ic = s => s === "ok" ? "check" : s === "fail" ? "x" : s === "warn" ? "bang" : "dash";
+  const delay = RM.matches ? 0 : 90;
+  all.forEach((st, i) => simT.push(setTimeout(() => {
+    const li = document.createElement("li"); li.className = st.s + " in";
+    li.innerHTML = `<span class="si">${icon(ic(st.s))}</span><div><h4>${st.h}</h4>${st.d ? `<p>${st.d}</p>` : ""}${st.list ? `<ul>${st.list.map(([s, t]) => `<li><span class="dot ${s === "fail" ? "err" : s}"></span><span>${t}</span></li>`).join("")}</ul>` : ""}</div>`;
+    ol.appendChild(li); if (st.rule) $(`.rule[data-rule="${st.rule}"]`)?.classList.add("hl");
+  }, i * delay)));
+  simT.push(setTimeout(() => { $("#sDecision").innerHTML = `<div class="decision ${res.dec === "allow" ? "" : res.dec}">${icon(res.dec === "allow" ? "check" : res.dec === "deny" ? "x" : "clock")}<div><h3>${res.h}</h3><p>${res.p}</p></div></div>`; }, all.length * delay + 40));
+}
+$("#sRun").addEventListener("click", simulate);
+["sUser", "sTarget", "sTime"].forEach(id => $("#" + id).addEventListener("change", simulate));
+enter.policies = simulate;
+
+/* ---------- access requests ---------- */
+let reqDone = false;
+function renderReq() {
+  $("#reqInbox").innerHTML = reqDone ? `<div class="card req done"><div><h3><span class="badge ok">${icon("check")}Approved</span> dave → <code>root@ledger</code> for 2 h</h3>
+    <div class="meta"><span>Grant until ${hms(now() + 7200000).slice(0, 5)} UTC</span><span>audit #48 214 access.request.approve</span><span>dave was notified in the terminal and by mail</span></div></div></div>
+    <div class="card card-b muted">Nothing else is waiting. New requests also appear in the navigation badge.</div>` : `
+    <div class="card req"><div>
+      <h3><span class="who"><span class="avatar alt3">DA</span>dave</span> wants <code>root@ledger</code> <span class="badge warn">${icon("clock")}waiting ${Math.round((now() - at("14:11:03")) / 60000)} min</span></h3>
+      <blockquote>INC-2291 reconcile job stuck, need to restart ledger-sync and check the lock table.</blockquote>
+      <div class="meta"><span>Duration <b class="num" style="color:var(--fg)">2 h</b></span><span>Policy <code>pci-ledger</code> · 1 of db-owners</span><span>From <code>203.0.113.80</code> · passkey 21 min ago</span><span>Last access: readonly@ledger today 10:15</span></div>
+    </div><div class="acts"><button class="btn primary" type="button" id="rqOk">${icon("check")}Approve 2 h</button><button class="btn danger" type="button" id="rqNo">Deny</button></div></div>`;
+  $("#rqOk")?.addEventListener("click", () => { reqDone = true; $("#reqCount").hidden = true; renderReq(); toast("Approved · dave can log in now", "check"); });
+  $("#rqNo")?.addEventListener("click", () => { reqDone = true; $("#reqCount").hidden = true; $("#reqInbox").innerHTML = `<div class="card req done"><div><h3><span class="badge err">${icon("x")}Denied</span> dave → <code>root@ledger</code></h3><div class="meta"><span>audit #48 214 access.request.deny</span></div></div></div>`; });
+}
+enter.requests = renderReq;
+
+/* ---------- boot ---------- */
+renderTargets(); renderLive(); renderIntegrity();
+route();
+})();
+</script>
