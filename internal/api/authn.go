@@ -52,6 +52,7 @@ func (s *Server) identify(next http.Handler) http.Handler {
 			sess, err := s.o.Auth.Authenticate(r.Context(), c.Value, p.ip)
 			if err == nil {
 				p.sess, p.user, p.id = sess, sess.User, sess.Identity
+				stripConflictingStaff(p.id)
 			} else {
 				p.authErr = err
 				http.SetCookie(w, s.o.Auth.Cookie("", -1))
@@ -83,6 +84,7 @@ func (s *Server) identifyToken(ctx context.Context, p *principal, h string) {
 		return
 	}
 	id.TokenID, id.Scopes, id.SourceIP = t.ID, t.Scopes, p.ip
+	stripConflictingStaff(id)
 	if t.LastUsedAt == nil || s.now().Sub(*t.LastUsedAt) > time.Minute {
 		s.st.TouchAPIToken(ctx, t.ID, s.now())
 	}

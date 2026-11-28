@@ -415,8 +415,8 @@ func (s *Service) Login(ctx context.Context, username, password string, ip netip
 		return &LoginResult{MFA: ch}, nil
 	}
 	var flags []string
-	if s.isAdmin(ctx, u) {
-		flags = []string{FlagEnroll} // MFA is mandatory for local admins
+	if s.isStaff(ctx, u) {
+		flags = []string{FlagEnroll} // MFA is mandatory for local admins and auditors
 	}
 	sess, cookie, err := s.finishLocal(ctx, u, core.AuthPassword, "", []string{"pwd"}, ip, ua, flags, ssoOnly)
 	if err != nil {
@@ -425,13 +425,14 @@ func (s *Service) Login(ctx context.Context, username, password string, ip netip
 	return &LoginResult{Session: sess, Cookie: cookie}, nil
 }
 
-func (s *Service) isAdmin(ctx context.Context, u *core.User) bool {
+// isStaff reports whether u holds admin or auditor (for both MFA is mandatory).
+func (s *Service) isStaff(ctx context.Context, u *core.User) bool {
 	roles, err := s.st.UserRoles(ctx, u.ID)
 	if err != nil {
 		return true // fail safe: demand MFA
 	}
 	for _, r := range roles {
-		if r == core.RoleAdmin {
+		if r == core.RoleAdmin || r == core.RoleAuditor {
 			return true
 		}
 	}
@@ -724,8 +725,8 @@ func (s *Service) DeleteFactor(ctx context.Context, actor *core.Identity, u *cor
 	if err != nil {
 		return err
 	}
-	if len(all) == 1 && u.Source == core.SourceLocal && s.isAdmin(ctx, u) {
-		return fmt.Errorf("%w: administrators must keep at least one second factor", ErrConflict)
+	if len(all) == 1 && u.Source == core.SourceLocal && s.isStaff(ctx, u) {
+		return fmt.Errorf("%w: administrators and auditors must keep at least one second factor", ErrConflict)
 	}
 	if _, err := s.emit(ctx, audit.Event{Type: audit.TUserChanged, Severity: audit.SevNotice, Actor: ActorFor(actor), Subject: &audit.Subject{Kind: "user", ID: u.ID, Name: u.Name},
 		Outcome: audit.OutcomeSuccess, Data: map[string]any{"action": "mfa.removed", "kind": f.Kind, "factor_id": f.ID}}); err != nil {

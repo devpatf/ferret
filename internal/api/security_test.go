@@ -13,7 +13,9 @@ import (
 
 	"github.com/devpatf/ferret/internal/auth"
 	"github.com/devpatf/ferret/internal/auth/authtest"
+	"github.com/devpatf/ferret/internal/config"
 	"github.com/devpatf/ferret/internal/core"
+	"github.com/devpatf/ferret/internal/store"
 )
 
 // H1: an OIDC user registers a passkey and tries to keep logging in with it after the IdP
@@ -161,5 +163,225 @@ func TestSecPasskeyLoginIgnoresPasswordLockout(t *testing.T) {
 	as, _ := dev.Assert(authtest.MustJSON(opts.PublicKey))
 	if r := anon.do("POST", "/api/v1/auth/passkey/finish", map[string]any{"flow_id": opts.FlowID, "credential": as}); r.Code != 200 {
 		t.Fatalf("passkey login blocked by password lockout: %d %s", r.Code, r.Body)
+	}
+}
+
+type proposalResp struct {
+	Proposal store.Proposal `json:"proposal"`
+}
+
+// H2: one admin must not defeat dual control with a sock-puppet account, grant itself the
+// auditor role or take over an auditor account by resetting its password.
+func TestSecDualControlSockPuppet(t *testing.T) {
+	h := newHarness(t)
+	h.user("alice", core.RoleAdmin)
+	h.user("carol", core.RoleAuditor)
+	alice, carol := h.login("alice"), h.login("carol")
+	if r := alice.do("PATCH", "/api/v1/settings", map[string]any{KeyDualControl: true}); r.Code != 200 {
+		t.Fatalf("dual control: %d %s", r.Code, r.Body)
+	}
+	var pr proposalResp
+	r := alice.do("PATCH", "/api/v1/settings", map[string]any{KeyRetentionAudit: 1})
+	r.json(&pr)
+	if r.Code != 202 {
+		t.Fatalf("proposal: %d", r.Code)
+	}
+	retention := pr.Proposal.ID
+
+	// sock puppet: creating it is allowed, promoting it needs a second person
+	if r = alice.do("POST", "/api/v1/users", map[string]any{"name": "alice2", "password": h.passwd}); r.Code != 201 {
+		t.Fatalf("create: %d %s", r.Code, r.Body)
+	}
+	r = alice.do("PUT", "/api/v1/users/alice2/roles", map[string]any{"roles": []string{"admin"}})
+	if r.Code != 202 {
+		t.Fatalf("granting admin must be a dual-control proposal: %d %s", r.Code, r.Body)
+	}
+	r.json(&pr)
+	if roles, _ := h.st.UserRoles(context.Background(), mustUser(h, "alice2").ID); contains(roles, core.RoleAdmin) {
+		t.Fatal("admin granted before approval")
+	}
+	if r = alice.do("POST", "/api/v1/dual-control/"+pr.Proposal.ID+"/approve", map[string]any{}); r.Code != 403 {
+		t.Fatalf("proposer approved own promotion: %d", r.Code)
+	}
+	// even if a real second person approves the promotion, the puppet may not approve alice's changes
+	if r = carol.do("POST", "/api/v1/dual-control/"+pr.Proposal.ID+"/approve", map[string]any{}); r.Code != 200 {
+		t.Fatalf("auditor approves promotion: %d %s", r.Code, r.Body)
+	}
+	puppet := h.login("alice2")
+	if r = puppet.do("POST", "/api/v1/dual-control/"+retention+"/approve", map[string]any{}); r.Code != 403 {
+		t.Fatalf("puppet approved the proposal of its creator: %d %s", r.Code, r.Body)
+	}
+	// nor the other way round
+	r = puppet.do("PATCH", "/api/v1/settings", map[string]any{KeyRetentionRec: 1})
+	r.json(&pr)
+	if r.Code != 202 {
+		t.Fatalf("puppet proposal: %d %s", r.Code, r.Body)
+	}
+	if r = alice.do("POST", "/api/v1/dual-control/"+pr.Proposal.ID+"/approve", map[string]any{}); r.Code != 403 {
+		t.Fatalf("creator approved the proposal of its puppet: %d %s", r.Code, r.Body)
+	}
+	var settings map[string]any
+	alice.do("GET", "/api/v1/settings", nil).json(&settings)
+	if settings[KeyRetentionAudit] != float64(365) || settings[KeyRetentionRec] != float64(90) {
+		t.Fatalf("retention shortened by a single admin: %v", settings)
+	}
+
+	// self-granted auditor role: admin and auditor are mutually exclusive
+	if r = alice.do("PUT", "/api/v1/users/alice/roles", map[string]any{"roles": []string{"admin", "auditor"}}); r.Code != 400 {
+		t.Fatalf("admin+auditor accepted: %d %s", r.Code, r.Body)
+	}
+	if r = alice.do("GET", "/api/v1/audit/events", nil); r.Code != 403 {
+		t.Fatalf("admin reads the audit log: %d", r.Code)
+	}
+
+	// password reset of an auditor: a proposal; the auditor may not approve their own reset
+	r = alice.do("PATCH", "/api/v1/users/carol", map[string]any{"password": "attacker-chosen-pw"})
+	if r.Code != 202 {
+		t.Fatalf("staff password reset must be a proposal: %d %s", r.Code, r.Body)
+	}
+	r.json(&pr)
+	if r = carol.do("POST", "/api/v1/dual-control/"+pr.Proposal.ID+"/approve", map[string]any{}); r.Code != 403 {
+		t.Fatalf("subject approved the reset of its own password: %d", r.Code)
+	}
+	c := h.client()
+	if r = c.do("POST", "/api/v1/auth/login", map[string]string{"username": "carol", "password": "attacker-chosen-pw"}); r.Code != 401 {
+		t.Fatalf("reset password works before approval: %d", r.Code)
+	}
+}
+
+// H2: with dual control off, staff role changes and staff password resets need a fresh re-auth
+// (tokens never qualify), emit high-severity events and notify auditors; local auditors need MFA.
+func TestSecStaffChangesWithoutDualControl(t *testing.T) {
+	h := newHarness(t)
+	h.user("alice", core.RoleAdmin)
+	h.user("bob")
+	carol := h.user("carol", core.RoleAuditor)
+	alice := h.login("alice")
+	h.clock.Advance(11 * time.Minute)
+	if r := alice.do("PUT", "/api/v1/users/bob/roles", map[string]any{"roles": []string{"user", "auditor"}}); r.Code != 403 || r.errCode() != CodeReauth {
+		t.Fatalf("staff grant without re-auth: %d %s", r.Code, r.Body)
+	}
+	if r := alice.do("PATCH", "/api/v1/users/carol", map[string]any{"password": "attacker-chosen-pw"}); r.Code != 403 || r.errCode() != CodeReauth {
+		t.Fatalf("staff password reset without re-auth: %d %s", r.Code, r.Body)
+	}
+	// non-privileged changes still work without re-auth
+	if r := alice.do("PATCH", "/api/v1/users/bob", map[string]any{"display_name": "Bob"}); r.Code != 200 {
+		t.Fatalf("plain update: %d %s", r.Code, r.Body)
+	}
+	h.clock.Advance(31 * time.Second)
+	if r := alice.do("POST", "/api/v1/auth/reauth", map[string]any{"password": h.passwd, "totp": h.code("alice")}); r.Code != 200 {
+		t.Fatalf("reauth: %d %s", r.Code, r.Body)
+	}
+	before := len(h.notes.events())
+	if r := alice.do("PUT", "/api/v1/users/bob/roles", map[string]any{"roles": []string{"user", "auditor"}}); r.Code != 200 {
+		t.Fatalf("staff grant after re-auth: %d %s", r.Code, r.Body)
+	}
+	if r := alice.do("PATCH", "/api/v1/users/carol", map[string]any{"password": "attacker-chosen-pw"}); r.Code != 200 {
+		t.Fatalf("staff password reset after re-auth: %d %s", r.Code, r.Body)
+	}
+	if n := len(h.notes.events()) - before; n < 2 {
+		t.Fatalf("auditors must be notified of both changes: %v", h.notes.events())
+	}
+	high := 0
+	for _, e := range h.aud.Events {
+		if e.Severity == "high" && (e.Type == "role.changed" || (e.Type == "user.changed" && e.Subject != nil && e.Subject.ID == carol.ID)) {
+			high++
+		}
+	}
+	if high < 2 {
+		t.Fatalf("high-severity events missing: %d", high)
+	}
+	// the auditor account is not usable with the password alone (MFA is mandatory for auditors)
+	c := h.client()
+	c.ip = "198.51.100.20:1"
+	r := c.do("POST", "/api/v1/auth/login", map[string]string{"username": "carol", "password": "attacker-chosen-pw"})
+	m := c.adopt(r)
+	if r.Code != 200 || m["mfa_enrollment_required"] != true {
+		t.Fatalf("auditor without MFA got a full session: %d %v", r.Code, m)
+	}
+	if r = c.do("GET", "/api/v1/audit/events", nil); r.Code != 403 || r.errCode() != CodeMFARequired {
+		t.Fatalf("auditor reads audit log without MFA: %d %s", r.Code, r.Body)
+	}
+	// tokens never satisfy the re-auth
+	var tok struct {
+		Secret string `json:"secret"`
+	}
+	alice.do("POST", "/api/v1/me/tokens", map[string]any{"name": "ci", "scopes": []string{"users:write"}}).json(&tok)
+	tc := &client{h: h, bearer: tok.Secret, ip: "203.0.113.9:1"}
+	if r = tc.do("PUT", "/api/v1/users/bob/roles", map[string]any{"roles": []string{"user"}}); r.Code != 403 || r.errCode() != CodeReauth {
+		t.Fatalf("token revoked a staff role: %d %s", r.Code, r.Body)
+	}
+}
+
+// H2: group roles and memberships cannot be used to grant staff roles past the gate or to combine
+// admin and auditor.
+func TestSecStaffViaGroups(t *testing.T) {
+	h := newHarness(t)
+	h.user("alice", core.RoleAdmin)
+	h.user("dave", core.RoleAdmin)
+	bob := h.user("bob")
+	alice := h.login("alice")
+	var g GroupView
+	alice.do("POST", "/api/v1/groups", map[string]any{"name": "auditors"}).json(&g)
+	if r := alice.do("PUT", "/api/v1/groups/auditors/roles", map[string]any{"roles": []string{"auditor"}}); r.Code != 200 {
+		t.Fatalf("group roles: %d %s", r.Code, r.Body)
+	}
+	dave := mustUser(h, "dave")
+	if r := alice.do("PUT", "/api/v1/groups/auditors/members", map[string]any{"user_ids": []string{dave.ID}}); r.Code != 400 {
+		t.Fatalf("admin joined an auditor group: %d %s", r.Code, r.Body)
+	}
+	if r := alice.do("PATCH", "/api/v1/settings", map[string]any{KeyDualControl: true}); r.Code != 200 {
+		t.Fatal(r.Code)
+	}
+	r := alice.do("PUT", "/api/v1/groups/auditors/members", map[string]any{"user_ids": []string{bob.ID}})
+	if r.Code != 202 {
+		t.Fatalf("staff via membership must be a proposal: %d %s", r.Code, r.Body)
+	}
+	if roles, _ := h.st.UserRoles(context.Background(), bob.ID); contains(roles, core.RoleAuditor) {
+		t.Fatal("auditor granted before approval")
+	}
+	var pr proposalResp
+	r.json(&pr)
+	dc := h.login("dave")
+	if r = dc.do("POST", "/api/v1/dual-control/"+pr.Proposal.ID+"/approve", map[string]any{}); r.Code != 200 {
+		t.Fatalf("approve: %d %s", r.Code, r.Body)
+	}
+	if roles, _ := h.st.UserRoles(context.Background(), bob.ID); !contains(roles, core.RoleAuditor) {
+		t.Fatal("approved membership not applied")
+	}
+	if _, granted, _ := h.st.UserProvenance(context.Background(), bob.ID); !contains(granted, mustUser(h, "alice").ID) || !contains(granted, dave.ID) {
+		t.Fatalf("provenance not recorded: %v", granted)
+	}
+}
+
+// H2: an IdP role mapping that would yield admin and auditor grants neither.
+func TestSecIdPRoleMapConflict(t *testing.T) {
+	idp := authtest.NewIdP()
+	defer idp.Server.Close()
+	h := newHarness(t, func(c *config.Config) {
+		c.OIDC = []config.OIDCProvider{{ID: "corp", Name: "Corp", Issuer: idp.Issuer(), ClientID: idp.ClientID, ClientSecret: idp.ClientSecret,
+			Scopes: []string{"openid"}, GroupsClaim: "groups", UsernameClaim: "preferred_username",
+			RoleMap: map[string]string{"ferret-admins": core.RoleAdmin, "ferret-auditors": core.RoleAuditor}}}
+	})
+	h.user("admin0", core.RoleAdmin)
+	idp.SetClaims(map[string]any{"sub": "sub-erin", "preferred_username": "erin", "groups": []any{"ferret-admins", "ferret-auditors"}})
+	c := h.client()
+	if _, err := ssoLogin(t, h, idp, c, ""); err != nil {
+		t.Fatal(err)
+	}
+	var me map[string]any
+	c.do("GET", "/api/v1/me", nil).json(&me)
+	roles := toStrings(me["roles"])
+	if contains(roles, core.RoleAdmin) || contains(roles, core.RoleAuditor) {
+		t.Fatalf("conflicting IdP roles granted: %v", roles)
+	}
+	found := false
+	for _, e := range h.aud.Events {
+		if e.Type == "role.changed" && e.Severity == "high" && e.Data["reason"] == "admin_auditor_conflict" {
+			found = true
+		}
+	}
+	if !found || !contains(h.notes.events(), "role.changed") {
+		t.Fatal("conflict must be audited (high) and notified")
 	}
 }

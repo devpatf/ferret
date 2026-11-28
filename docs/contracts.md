@@ -284,7 +284,10 @@ Authentication: cookie `ferret_session` (HttpOnly, Secure unless `dev`, SameSite
 pending_dual_control, internal`. Lists: `{"items":[…],"next_cursor":"…"}` with `?cursor=&limit=`.
 
 Roles: **admin** = configuration; **auditor** = audit, integrity, recordings, sessions (read), export;
-**user** = portal/profile; approvers are determined by policy `require_approval.approvers`. Admins see
+**user** = portal/profile; approvers are determined by policy `require_approval.approvers`. **admin and
+auditor are mutually exclusive** on one user (directly or via groups): requests that would combine them
+answer `400 bad_request`; an account that holds both anyway (e.g. via IdP groups) gets neither, and an IdP
+`role_map` result with both grants neither (high-severity `role.changed`, admins/auditors notified). Admins see
 recordings only if setting `security.admins_view_recordings` is true. Endpoints marked **R** require a
 re-auth within 10 minutes (`reauth_required` otherwise).
 
@@ -315,7 +318,7 @@ re-auth within 10 minutes (`reauth_required` otherwise).
 `PublicKeyCredential` JSON (`id, rawId, type, response:{authenticatorData, clientDataJSON, signature, userHandle}`,
 base64url) and `flow_id` comes from the matching `…/begin` call.
 
-**MFA enrollment:** a local admin without a second factor gets a restricted session after the password
+**MFA enrollment:** a local admin or auditor without a second factor gets a restricted session after the password
 step (`Me.mfa_enrollment_required = true`). That session may only call `GET /api/v1/me`, `/api/v1/me/mfa/*`
 (begin/finish) and `POST /api/v1/auth/logout`; everything else returns `403 mfa_required`. Finishing an
 enrollment upgrades the session (new cookie, new CSRF token, returned as `Me`).
@@ -367,16 +370,33 @@ to `/login?error=…`) so that no SSO user can be provisioned before the first l
 | CRUD | `/api/v1/targets[/{id}]` | Target JSON (+ `secret` write-only field for key/password auth, `secret_set: bool` in responses) |
 | POST | `/api/v1/targets/{id}/test` | → sshd.TargetTest |
 | POST | `/api/v1/targets/{id}/pin` | `{fingerprint}` (must equal the last test result) |
-| CRUD | `/api/v1/users[/{id}]`, PUT `/api/v1/users/{id}/roles` `{roles:[]}`, POST `/api/v1/users/{id}/disable` \| `/enable` | User + `roles, groups`; POST/PATCH `{name, email, display_name, password?, break_glass?}`; DELETE **R**; disable revokes certs, kills sessions |
-| CRUD | `/api/v1/groups[/{id}]`, PUT `/members` `{user_ids}`, PUT `/roles` `{roles}` | Group = `{id, name, source, idp_ref, members:[user ids], roles:[], managed_by}`; IdP groups are read-only (409) |
+| CRUD | `/api/v1/users[/{id}]`, PUT `/api/v1/users/{id}/roles` `{roles:[]}`, POST `/api/v1/users/{id}/disable` \| `/enable` | User + `roles, groups`; POST/PATCH `{name, email, display_name, password?, break_glass?}`; DELETE **R**; disable revokes certs, kills sessions; **privileged changes** (below) |
+| CRUD | `/api/v1/groups[/{id}]`, PUT `/members` `{user_ids}`, PUT `/roles` `{roles}` | Group = `{id, name, source, idp_ref, members:[user ids], roles:[], managed_by}`; IdP groups are read-only (409); **privileged changes** (below) |
 | GET | `/api/v1/identity-providers`, `/api/v1/identity-providers/{id}/preview?user=` | read-only (from config) |
 | CRUD | `/api/v1/policies[/{id}]` | core.Policy; validated by `policy.Validate` |
 | POST | `/api/v1/policies/simulate` | `{user, target, login, action, forward_dest?, source_ip?, at?}` → core.Decision (with trace) |
 | GET/PATCH | `/api/v1/settings` | GET → `{key: value, …}` for every key of §6 (secrets as `"secret_set": true`); PATCH `{key: value, …}` (+ optional `"_reason"`) → 200 settings, or `202 {proposal, proposals:[…]}` when gated keys need dual control (other keys are applied) |
-| GET | `/api/v1/dual-control?status=` ; POST `/api/v1/dual-control/{id}/approve\|reject` `{comment}` | admin/auditor, not the proposer. Proposal: `{id, key, change:{before, after}, reason, proposer_id, proposer_name, status, created_at, expires_at, decided_by?, decided_by_name?, decided_at?, comment?}` |
+| GET | `/api/v1/dual-control?status=` ; POST `/api/v1/dual-control/{id}/approve\|reject` `{comment}` | admin/auditor, not the proposer (approve: see "different person" below, `403 forbidden` otherwise). Proposal: `{id, key, change:{before, after, subject?, staff_changes?}, reason, proposer_id, proposer_name, status, created_at, expires_at, decided_by?, decided_by_name?, decided_at?, comment?}` |
 | GET | `/api/v1/ca/target.pub`, `/api/v1/ca/host.pub` | public, `text/plain` authorized_keys line (for provisioning targets) |
 | GET | `/api/v1/ca` | → `{user_ca, host_ca, target_ca, known_hosts_line}` ; POST `/api/v1/ca/rotate` **R** `{which}` |
 | GET/PUT | `/api/v1/audit/sinks` **R**(PUT) | SinkConfig[] (gated) |
+
+**Privileged changes** (separation of duties, spec §9.7): granting or revoking `admin`/`auditor` – via
+PUT `/users/{id}/roles`, PUT `/groups/{id}/roles` (any staff role on a group, even without members) or
+PUT `/groups/{id}/members` (members gaining/losing a staff role through the group) – and resetting the
+password of another admin/auditor via PATCH `/users/{id}` `{password}`:
+- with `security.dual_control` on they are not applied but answer `202 {proposal, proposals:[proposal]}`
+  (PATCH `/users/{id}` additionally returns `user`; its other fields are applied). Proposal keys:
+  `user.roles:<user id>`, `group.roles:<group id>`, `group.members:<group id>`, `user.password:<user id>`;
+  `change` = `{before, after, subject: "roles of user bob", staff_changes: [{user_id, name, before, after}]}`
+  (passwords redacted). Optional `?reason=` is stored with the proposal.
+- with dual control off they need a re-auth within 10 minutes (`403 reauth_required`; API tokens never
+  qualify, so `ferret apply` cannot change staff roles then).
+- either way they emit high-severity events and notify all auditors.
+Changing one's **own** password via PATCH `/users/{self}` needs a re-auth (**R**).
+**Different person:** a proposal can only be approved by an admin/auditor who is not the proposer, was
+not created by the proposer and was never granted a staff role by the proposer – and vice versa (the
+proposer was not created/promoted by the approver) – and is not one of the accounts the change is about.
 
 Objects with `managed_by: "file"` (created by `ferret apply`) can only be changed with a bearer token
 that sends `managed_by: "file"` (body; for DELETE the query `?managed_by=file`); cookie sessions get

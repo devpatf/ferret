@@ -117,6 +117,13 @@ func TestAdminUserUnaudited(t *testing.T) {
 	if _, err := runCLI(t, "", "admin", "user", "role", "bob", "add", "wizard", "-c", cfg, "--unaudited"); err == nil {
 		t.Fatal("unknown role accepted")
 	}
+	// admin and auditor are mutually exclusive (H2)
+	if _, err := runCLI(t, "", "admin", "user", "role", "bob", "add", "admin", "-c", cfg, "--unaudited"); !errors.Is(err, errStaffExclusive) {
+		t.Fatalf("auditor became admin as well: %v", err)
+	}
+	if _, err := runCLI(t, "", "admin", "user", "create", "carol", "-c", cfg, "--unaudited", "--admin", "--auditor"); !errors.Is(err, errStaffExclusive) {
+		t.Fatalf("admin+auditor created: %v", err)
+	}
 	bob, _ := st.GetUserByName(ctx, "bob")
 	roles, _ = st.UserRoles(ctx, bob.ID)
 	if strings.Join(roles, ",") != "auditor,user" {

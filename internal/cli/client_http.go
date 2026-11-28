@@ -194,6 +194,16 @@ func (c *apiClient) do(ctx context.Context, method, path string, body, out any) 
 	if resp.StatusCode >= 400 {
 		return parseAPIError(resp.StatusCode, data)
 	}
+	if resp.StatusCode == http.StatusAccepted {
+		var pr struct {
+			Proposal *struct {
+				ID string `json:"id"`
+			} `json:"proposal"`
+		}
+		if json.Unmarshal(data, &pr) == nil && pr.Proposal != nil {
+			return &PendingError{ProposalID: pr.Proposal.ID}
+		}
+	}
 	if out == nil || len(data) == 0 || resp.StatusCode == http.StatusNoContent {
 		return nil
 	}
@@ -202,6 +212,14 @@ func (c *apiClient) do(ctx context.Context, method, path string, body, out any) 
 		return nil
 	}
 	return json.Unmarshal(data, out)
+}
+
+// PendingError reports that the server accepted a change as a dual-control proposal; it takes effect
+// once a second person approves it.
+type PendingError struct{ ProposalID string }
+
+func (e *PendingError) Error() string {
+	return "pending four-eyes approval (proposal " + e.ProposalID + ")"
 }
 
 func parseAPIError(status int, data []byte) error {

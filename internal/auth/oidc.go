@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"github.com/devpatf/ferret/internal/config"
 	"github.com/devpatf/ferret/internal/core"
 	"github.com/devpatf/ferret/internal/ids"
+	"github.com/devpatf/ferret/internal/notify"
 	"github.com/devpatf/ferret/internal/store"
 )
 
@@ -441,7 +443,7 @@ func (o *OIDC) Callback(ctx context.Context, providerID, state, code, idpError, 
 	if err := o.s.st.SyncIdPGroups(ctx, u.ID, m.Groups); err != nil {
 		return nil, err
 	}
-	if err := o.s.st.SyncIdPRoles(ctx, u.ID, providerID, m.Roles); err != nil {
+	if err := o.s.st.SyncIdPRoles(ctx, u.ID, providerID, o.staffConflictFree(ctx, u.ID, u.Name, providerID, m.Roles)); err != nil {
 		return nil, err
 	}
 	sess, cookie, err := o.s.CreateSession(ctx, NewSessionParams{
@@ -452,6 +454,33 @@ func (o *OIDC) Callback(ctx context.Context, providerID, state, code, idpError, 
 		return nil, err
 	}
 	return &CallbackResult{Session: sess, Cookie: cookie, ReturnTo: st.returnTo, Reauth: st.reauth, OldSession: st.oldSession}, nil
+}
+
+// staffConflictFree returns roles without admin and auditor if granting them would give the user
+// both staff roles (they are mutually exclusive): then neither is granted by the IdP, a
+// high-severity event is emitted and admins and auditors are notified.
+func (o *OIDC) staffConflictFree(ctx context.Context, userID, userName, provider string, roles []string) []string {
+	mAdmin, mAud := slices.Contains(roles, core.RoleAdmin), slices.Contains(roles, core.RoleAuditor)
+	if !mAdmin && !mAud {
+		return roles
+	}
+	conflict := mAdmin && mAud
+	if !conflict {
+		cur, _ := o.s.st.UserRoles(ctx, userID)
+		idp, _ := o.s.st.IdPRoles(ctx, userID, provider)
+		other := slices.DeleteFunc(slices.Clone(cur), func(r string) bool { return slices.Contains(idp, r) })
+		conflict = (mAdmin && slices.Contains(other, core.RoleAuditor)) || (mAud && slices.Contains(other, core.RoleAdmin))
+	}
+	if !conflict {
+		return roles
+	}
+	_, _ = o.s.emit(ctx, audit.Event{Type: audit.TRoleChanged, Severity: audit.SevHigh, Actor: audit.Actor{Kind: audit.ActorSystem, Name: "oidc:" + provider},
+		Subject: &audit.Subject{Kind: "user", ID: userID, Name: userName}, Outcome: audit.OutcomeDenied,
+		Data: map[string]any{"reason": "admin_auditor_conflict", "provider": provider, "mapped_roles": roles}})
+	o.s.notifyMsg(ctx, notify.Message{Event: audit.TRoleChanged, Severity: audit.SevHigh, To: []string{notify.ToAdmins, notify.ToAuditors},
+		Title: "Conflicting staff roles from the identity provider", Users: []string{userName},
+		Body: fmt.Sprintf("The role mapping of provider %s would make %s both admin and auditor; neither role was granted.", provider, userName)})
+	return slices.DeleteFunc(slices.Clone(roles), func(r string) bool { return r == core.RoleAdmin || r == core.RoleAuditor })
 }
 
 func storableClaims(c map[string]any) map[string]any {
@@ -588,8 +617,10 @@ func (o *OIDC) revalidate(ctx context.Context, ws *store.WebSession) {
 					o.drop(ctx, ws, "no_longer_allowed")
 					return
 				} else {
+					var id core.Identity
+					_ = json.Unmarshal([]byte(ws.Identity), &id)
 					_ = o.s.st.SyncIdPGroups(ctx, ws.UserID, m.Groups)
-					_ = o.s.st.SyncIdPRoles(ctx, ws.UserID, ws.Provider, m.Roles)
+					_ = o.s.st.SyncIdPRoles(ctx, ws.UserID, ws.Provider, o.staffConflictFree(ctx, ws.UserID, id.UserName, ws.Provider, m.Roles))
 				}
 			}
 		}

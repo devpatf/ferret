@@ -606,6 +606,11 @@ func executePlan(ctx context.Context, c *apiClient, p *plan, out io.Writer) erro
 		case opDelete:
 			err = c.do(ctx, http.MethodDelete, path+"/"+url.PathEscape(it.ID)+"?managed_by=file", nil, nil)
 		}
+		var pending *PendingError
+		if errors.As(err, &pending) {
+			fmt.Fprintf(out, "%s %s %s: %v\n", it.Op, it.Kind, it.Name, err)
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("%s %s %s: %w", it.Op, it.Kind, it.Name, err)
 		}
@@ -627,10 +632,18 @@ func syncGroup(ctx context.Context, c *apiClient, it planItem) error {
 	if roles == nil {
 		roles = []string{}
 	}
-	if err := c.do(ctx, http.MethodPut, base+"/members", map[string]any{"user_ids": members, "managed_by": core.ManagedByFile}, nil); err != nil {
-		return err
+	// membership and role changes that grant or revoke admin/auditor may become dual-control
+	// proposals; the other half is applied regardless and the pending state is reported.
+	errM := c.do(ctx, http.MethodPut, base+"/members", map[string]any{"user_ids": members, "managed_by": core.ManagedByFile}, nil)
+	var pending *PendingError
+	if errM != nil && !errors.As(errM, &pending) {
+		return errM
 	}
-	return c.do(ctx, http.MethodPut, base+"/roles", map[string]any{"roles": roles, "managed_by": core.ManagedByFile}, nil)
+	errR := c.do(ctx, http.MethodPut, base+"/roles", map[string]any{"roles": roles, "managed_by": core.ManagedByFile}, nil)
+	if errR != nil {
+		return errR
+	}
+	return errM
 }
 
 // withManaged makes sure every write carries managed_by=file.

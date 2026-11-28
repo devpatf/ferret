@@ -2,7 +2,9 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -249,5 +251,20 @@ func TestApplyAgainstServer(t *testing.T) {
 	members := fs.bodies["PUT /api/v1/groups/g_new/members"]["user_ids"].([]any)
 	if len(members) != 2 {
 		t.Fatalf("members: %v", members)
+	}
+}
+
+// A 202 answer with a dual-control proposal is reported as pending, not as done.
+func TestClientPendingDualControl(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"proposal":{"id":"dc_1","key":"group.roles:g_1"}}`))
+	}))
+	defer srv.Close()
+	c := &apiClient{Server: srv.URL, HTTP: srv.Client()}
+	var pending *PendingError
+	if err := c.do(context.Background(), http.MethodPut, "/api/v1/groups/g_1/roles", map[string]any{"roles": []string{"admin"}}, nil); !errors.As(err, &pending) || pending.ProposalID != "dc_1" {
+		t.Fatalf("expected pending proposal, got %v", err)
 	}
 }

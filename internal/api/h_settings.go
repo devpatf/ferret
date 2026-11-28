@@ -455,8 +455,14 @@ func (s *Server) applySetting(r *http.Request, key string, before, after any, d 
 }
 
 func (s *Server) propose(r *http.Request, key string, before, after any, reason string) (*store.Proposal, error) {
+	return s.proposeValue(r, key, map[string]any{"before": Redact(toJSONValue(before)), "after": Redact(toJSONValue(after))}, after, reason, key)
+}
+
+// proposeValue files a dual-control proposal. display is the redacted change shown to approvers,
+// value is stored encrypted and applied on approval; label names the change in notifications.
+func (s *Server) proposeValue(r *http.Request, key string, display map[string]any, value any, reason, label string) (*store.Proposal, error) {
 	id := pr(r).id
-	raw, err := json.Marshal(after)
+	raw, err := json.Marshal(value)
 	if err != nil {
 		return nil, err
 	}
@@ -466,8 +472,8 @@ func (s *Server) propose(r *http.Request, key string, before, after any, reason 
 	if err != nil {
 		return nil, err
 	}
-	p.Display, _ = json.Marshal(map[string]any{"before": Redact(toJSONValue(before)), "after": Redact(toJSONValue(after))})
-	if err := s.emit(r, audit.Event{Type: audit.TDualControl, Severity: audit.SevHigh, Outcome: audit.OutcomePending, Subject: &audit.Subject{Kind: "setting", Name: key},
+	p.Display, _ = json.Marshal(display)
+	if err := s.emit(r, audit.Event{Type: audit.TDualControl, Severity: audit.SevHigh, Outcome: audit.OutcomePending, Subject: proposalSubject(key),
 		Data: map[string]any{"action": "proposed", "proposal_id": p.ID, "change": json.RawMessage(p.Display), "reason": p.Reason}}); err != nil {
 		return nil, err
 	}
@@ -476,10 +482,18 @@ func (s *Server) propose(r *http.Request, key string, before, after any, reason 
 	}
 	if s.o.Notifier != nil {
 		s.o.Notifier.Notify(r.Context(), notify.Message{Event: audit.TDualControl, Severity: audit.SevHigh, To: []string{notify.ToAuditors, notify.ToAdmins},
-			Title: "Four-eyes approval needed: " + key, URL: strings.TrimRight(s.cfg.PublicURL, "/") + "/settings",
-			Body: fmt.Sprintf("%s proposed to change %s. A second admin or auditor has to approve it.", id.UserName, key)})
+			Title: "Four-eyes approval needed: " + label, URL: strings.TrimRight(s.cfg.PublicURL, "/") + "/settings",
+			Body: fmt.Sprintf("%s proposed to change %s. A second admin or auditor has to approve it.", id.UserName, label)})
 	}
 	return p, nil
+}
+
+func proposalSubject(key string) *audit.Subject {
+	if kind, id, ok := strings.Cut(key, ":"); ok && isPrivilegedProposal(key) {
+		k, _, _ := strings.Cut(kind, ".")
+		return &audit.Subject{Kind: k, ID: id, Name: key}
+	}
+	return &audit.Subject{Kind: "setting", Name: key}
 }
 
 func (s *Server) listProposals(w http.ResponseWriter, r *http.Request) {
@@ -509,6 +523,12 @@ func (s *Server) decideProposal(w http.ResponseWriter, r *http.Request, approve 
 		s.fail(w, r, fmt.Errorf("%w: a second person must decide this proposal", auth.ErrForbidden))
 		return
 	}
+	if approve {
+		if err := s.mayApprove(r, p); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
 	if p.Status != store.ProposalPending {
 		s.fail(w, r, fmt.Errorf("%w: proposal is %s", auth.ErrConflict, p.Status))
 		return
@@ -524,7 +544,7 @@ func (s *Server) decideProposal(w http.ResponseWriter, r *http.Request, approve 
 	if approve {
 		action, outcome, p.Status = "approved", audit.OutcomeSuccess, store.ProposalApproved
 	}
-	if err := s.emit(r, audit.Event{Type: audit.TDualControl, Severity: audit.SevHigh, Outcome: outcome, Subject: &audit.Subject{Kind: "setting", Name: p.Key},
+	if err := s.emit(r, audit.Event{Type: audit.TDualControl, Severity: audit.SevHigh, Outcome: outcome, Subject: proposalSubject(p.Key),
 		Data: map[string]any{"action": action, "proposal_id": p.ID, "proposed_by": p.ProposerName, "comment": p.Comment}}); err != nil {
 		s.fail(w, r, err)
 		return
@@ -547,6 +567,13 @@ func (s *Server) decideProposal(w http.ResponseWriter, r *http.Request, approve 
 }
 
 func (s *Server) applyProposal(r *http.Request, p *store.Proposal) error {
+	if isPrivilegedProposal(p.Key) {
+		v, err := s.openPrivValue(p)
+		if err != nil {
+			return err
+		}
+		return s.applyPrivilegedProposal(r, p, v)
+	}
 	raw, err := s.o.Box.Open("dualcontrol:"+p.ID, p.ValueEnc)
 	if err != nil {
 		return err

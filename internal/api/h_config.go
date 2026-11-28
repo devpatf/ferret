@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/devpatf/ferret/internal/audit"
 	"github.com/devpatf/ferret/internal/auth"
+	"github.com/devpatf/ferret/internal/config"
 	"github.com/devpatf/ferret/internal/core"
 	"github.com/devpatf/ferret/internal/ids"
 	"github.com/devpatf/ferret/internal/notify"
@@ -513,6 +515,7 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	_ = s.st.SetUserCreatedBy(r.Context(), u.ID, pr(r).id.UserID)
 	_ = s.st.BindRole(r.Context(), core.RoleUser, "user", u.ID)
 	if u.BreakGlass {
 		s.notifyAuditors(r, audit.TUserChanged, "Break-glass account created", fmt.Sprintf("%s created the break-glass account %s.", pr(r).id.UserName, u.Name))
@@ -536,21 +539,66 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	pwChanged := u.PasswordHash != old.PasswordHash
+	staffPW := false
+	var proposal *store.Proposal
+	if pwChanged {
+		self := u.ID == pr(r).id.UserID
+		roles, _ := s.st.UserRoles(r.Context(), u.ID)
+		admin, auditor := staffRoles(roles)
+		switch {
+		case self:
+			// changing one's own password needs a fresh authentication (a stolen cookie must not
+			// be able to take the account over)
+			if p := pr(r); p.sess == nil || !s.o.Auth.FreshAuth(p.sess, config.ReauthWindow) {
+				s.fail(w, r, fmt.Errorf("%w: re-authenticate to change your password", auth.ErrReauthRequired))
+				return
+			}
+		case admin || auditor:
+			// resetting the password of another staff account is a privileged change (H2)
+			staffPW = true
+			proposal, err = s.gatePrivileged(r, propUserPassword+u.ID, "password of user "+u.Name,
+				map[string]any{"before": RedactedMarker(old.PasswordHash), "after": RedactedMarker(u.PasswordHash)},
+				privValue{PasswordHash: u.PasswordHash, Affected: []string{u.ID}}, r.URL.Query().Get("reason"))
+			if err != nil {
+				s.fail(w, r, err)
+				return
+			}
+			if proposal != nil {
+				u.PasswordHash, pwChanged = old.PasswordHash, false // applied on approval
+			}
+		}
+	}
 	sev := audit.SevInfo
-	if u.BreakGlass != old.BreakGlass || u.PasswordHash != old.PasswordHash {
+	if u.BreakGlass != old.BreakGlass || pwChanged {
 		sev = audit.SevNotice
 	}
-	if err := s.emit(r, audit.Event{Type: audit.TUserChanged, Severity: sev, Subject: userSubject(&u),
-		Data: map[string]any{"action": "update", "diff": Diff(userAudit(old), userAudit(&u))}}); err != nil {
-		s.fail(w, r, err)
-		return
+	if staffPW && pwChanged {
+		sev = audit.SevHigh
 	}
-	if err := s.st.UpdateUser(r.Context(), &u); err != nil {
-		s.fail(w, r, err)
-		return
+	if !reflect.DeepEqual(&u, old) {
+		if err := s.emit(r, audit.Event{Type: audit.TUserChanged, Severity: sev, Subject: userSubject(&u),
+			Data: map[string]any{"action": "update", "diff": Diff(userAudit(old), userAudit(&u))}}); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if err := s.st.UpdateUser(r.Context(), &u); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
+	if pwChanged {
+		s.afterPasswordChange(r, &u)
+	}
+	if staffPW && pwChanged {
+		s.notifyStaffPassword(r, &u, nil)
 	}
 	if u.BreakGlass && !old.BreakGlass {
 		s.notifyAuditors(r, audit.TUserChanged, "Break-glass account flagged", fmt.Sprintf("%s made %s a break-glass account.", pr(r).id.UserName, u.Name))
+	}
+	if proposal != nil {
+		writeProposal(w, proposal, map[string]any{"user": s.userView(r, &u)})
+		return
 	}
 	writeJSON(w, http.StatusOK, s.userView(r, &u))
 }
@@ -628,44 +676,61 @@ func (s *Server) setUserRoles(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	s.setRoles(w, r, "user", u.ID, u.Name, req.Roles, func() bool { return !slices.Contains(req.Roles, core.RoleAdmin) && s.lastAdmin(r, u) })
-}
-
-func (s *Server) setRoles(w http.ResponseWriter, r *http.Request, kind, id, name string, roles []string, wouldOrphan func() bool) {
-	valid, err := s.st.ListRoles(r.Context())
+	roles, err := s.validRoles(r, req.Roles)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
+	before, _ := s.st.SubjectRoles(r.Context(), "user", u.ID)
+	ch := &roleChange{userDirect: map[string][]string{u.ID: roles}}
+	s.privilegedRoleOp(w, r, ch, []string{u.ID}, false, propUserRoles+u.ID, "roles of user "+u.Name,
+		map[string]any{"before": nonNil(before), "after": roles}, privValue{Roles: roles},
+		func() error { return s.applyUserRoles(r, u.ID, roles, nil) },
+		func() any { return map[string]any{"roles": roles} })
+}
+
+// validRoles checks role names and normalises the list.
+func (s *Server) validRoles(r *http.Request, roles []string) ([]string, error) {
+	valid, err := s.st.ListRoles(r.Context())
+	if err != nil {
+		return nil, err
+	}
 	roles = slices.Compact(slices.Sorted(slices.Values(roles)))
 	for _, ro := range roles {
 		if !slices.Contains(valid, ro) {
-			s.fail(w, r, badRequest("unknown role %q", ro))
+			return nil, badRequest("unknown role %q", ro)
+		}
+	}
+	return nonNil(roles), nil
+}
+
+// privilegedRoleOp validates a role/membership change and applies it directly, or – when it grants
+// or revokes admin/auditor – gates it (dual-control proposal or re-auth, see gatePrivileged).
+func (s *Server) privilegedRoleOp(w http.ResponseWriter, r *http.Request, ch *roleChange, affected []string, force bool, key, label string,
+	display map[string]any, v privValue, apply func() error, ok func() any) {
+	ds, err := s.staffDeltas(r.Context(), affected, ch)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if len(ds) > 0 || force {
+		v.Affected = deltaIDs(ds)
+		display["staff_changes"] = ds
+		p, err := s.gatePrivileged(r, key, label, display, v, r.URL.Query().Get("reason"))
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if p != nil {
+			writeProposal(w, p, nil)
 			return
 		}
 	}
-	if wouldOrphan() {
-		s.fail(w, r, fmt.Errorf("%w: at least one active administrator must remain", auth.ErrConflict))
-		return
-	}
-	before, _ := s.st.SubjectRoles(r.Context(), kind, id)
-	sev := audit.SevNotice
-	if slices.Contains(roles, core.RoleAdmin) != slices.Contains(before, core.RoleAdmin) || slices.Contains(roles, core.RoleAuditor) != slices.Contains(before, core.RoleAuditor) {
-		sev = audit.SevHigh
-	}
-	if err := s.emit(r, audit.Event{Type: audit.TRoleChanged, Severity: sev, Subject: &audit.Subject{Kind: kind, ID: id, Name: name},
-		Data: map[string]any{"before": nonNil(before), "after": nonNil(roles)}}); err != nil {
+	if err := apply(); err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	if err := s.st.SetSubjectRoles(r.Context(), kind, id, roles); err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	if sev == audit.SevHigh {
-		s.notifyAuditors(r, audit.TRoleChanged, "Privileged role changed", fmt.Sprintf("%s changed the roles of %s %s from %v to %v.", pr(r).id.UserName, kind, name, before, roles))
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"roles": nonNil(roles)})
+	writeJSON(w, http.StatusOK, ok())
 }
 
 func (s *Server) disableUser(w http.ResponseWriter, r *http.Request) {
@@ -896,16 +961,12 @@ func (s *Server) setGroupMembers(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	before, _ := s.st.GroupMembers(r.Context(), g.ID)
-	if err := s.emit(r, audit.Event{Type: audit.TConfigChanged, Severity: audit.SevNotice, Subject: &audit.Subject{Kind: "group", ID: g.ID, Name: g.Name},
-		Data: map[string]any{"action": "members", "before": nonNil(before), "after": nonNil(req.UserIDs)}}); err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	if err := s.st.SetGroupMembers(r.Context(), g.ID, req.UserIDs); err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, s.groupView(r, g))
+	members := nonNil(req.UserIDs)
+	ch := &roleChange{groupMembers: map[string][]string{g.ID: members}}
+	s.privilegedRoleOp(w, r, ch, append(slices.Clone(before), members...), false, propGroupMembers+g.ID, "members of group "+g.Name,
+		map[string]any{"before": nonNil(before), "after": members}, privValue{UserIDs: members},
+		func() error { return s.applyGroupMembers(r, g.ID, members, nil) },
+		func() any { return s.groupView(r, g) })
 }
 
 func (s *Server) setGroupRoles(w http.ResponseWriter, r *http.Request) {
@@ -926,26 +987,22 @@ func (s *Server) setGroupRoles(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, conflictMsg(err))
 		return
 	}
-	s.setRoles(w, r, "group", g.ID, g.Name, req.Roles, func() bool {
-		if slices.Contains(req.Roles, core.RoleAdmin) {
-			return false
-		}
-		cur, _ := s.st.SubjectRoles(r.Context(), "group", g.ID)
-		if !slices.Contains(cur, core.RoleAdmin) {
-			return false
-		}
-		// simulate: count admins that remain without this group's binding
-		members, _ := s.st.GroupMembers(r.Context(), g.ID)
-		n, _ := s.st.CountUsersWithRole(r.Context(), core.RoleAdmin)
-		lost := 0
-		for _, m := range members {
-			direct, _ := s.st.SubjectRoles(r.Context(), "user", m)
-			if !slices.Contains(direct, core.RoleAdmin) {
-				lost++
-			}
-		}
-		return n-lost < 1
-	})
+	roles, err := s.validRoles(r, req.Roles)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	before, _ := s.st.SubjectRoles(r.Context(), "group", g.ID)
+	members, _ := s.st.GroupMembers(r.Context(), g.ID)
+	ch := &roleChange{groupRoles: map[string][]string{g.ID: roles}}
+	ba, bu := staffRoles(before)
+	aa, au := staffRoles(roles)
+	// binding or removing a staff role on a group is privileged even if no current member's roles
+	// change: whoever joins the group later becomes staff
+	s.privilegedRoleOp(w, r, ch, members, ba != aa || bu != au, propGroupRoles+g.ID, "roles of group "+g.Name,
+		map[string]any{"before": nonNil(before), "after": roles}, privValue{Roles: roles},
+		func() error { return s.applyGroupRoles(r, g.ID, roles, nil) },
+		func() any { return map[string]any{"roles": roles} })
 }
 
 // ---------- identity providers ----------
