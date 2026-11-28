@@ -6,7 +6,7 @@ import { isApiError } from "../../api/client";
 import { q } from "../../api/queries";
 import type { IdentityProvider } from "../../api/types";
 import { useT } from "../../i18n";
-import { Badge, Button, Card, CardBody, CardHeader, CommandChip, Empty, Icon, Input, JsonView, Kv, Notice, PageHeader, SectionHeader, SkeletonRows, TableWrap, Tag } from "../../ui";
+import { Badge, Button, Card, CardBody, CardHeader, CommandChip, Empty, Icon, Input, JsonView, Kv, Notice, PageHeader, SectionHeader, SkeletonRows, TableWrap, Tag, GroupTag } from "../../ui";
 import { useDebounced } from "../../lib/hooks";
 
 export default function CfgIdp() {
@@ -150,7 +150,8 @@ function Preview({ p, rules }: { p: IdentityProvider; rules: Rule[] }) {
             <Kv
               items={[
                 [t("users.login"), <code key="u">{m.username || "—"}</code>],
-                [t("users.groups"), <span key="g" className="row">{m.groups.map((g) => <Tag key={g} k={g} />)}{!m.groups.length && "—"}</span>],
+                [t("users.groups"), <span key="g" className="row">{m.groups.map((g) => <GroupTag key={g} name={g} providers={[p.id]} />)}{!m.groups.length && "—"}</span>],
+                [t("users.email"), m.email ? <span key="e">{m.email} {m.email_verified ? <Badge tone="ok">{t("idp.verified")}</Badge> : <Badge tone="warn">{t("idp.unverified")}</Badge>}</span> : "—"],
                 [t("users.roles"), <span key="r" className="row">{m.roles.map((r) => <Badge key={r}>{t(`role.${r}`)}</Badge>)}{!m.roles.length && "—"}</span>],
                 [t("idp.signIn"), m.allowed ? <Badge key="a" tone="ok">{t("idp.allowed")}</Badge> : <Badge key="a" tone="err">{m.denied_reason || t("idp.denied")}</Badge>],
               ]}

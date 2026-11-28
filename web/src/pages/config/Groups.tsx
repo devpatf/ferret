@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import s from "./config.module.css";
 import { usePageTitle } from "../../app/title";
-import { api, isApiError } from "../../api/client";
+import { api, isApiError, isProposal } from "../../api/client";
+import { conflicts } from "./Users";
 import { q, V1 } from "../../api/queries";
 import type { Group } from "../../api/types";
 import { useT } from "../../i18n";
@@ -42,8 +43,8 @@ export default function CfgGroups() {
                 <tr key={g.id} className={tableCls.click} tabIndex={0} onClick={() => setOpen(g)} onKeyDown={(e) => e.key === "Enter" && setOpen(g)}>
                   <td>
                     <span className={s.nameCell}>
-                      <Icon name="users" className="subtle" />
-                      <b>{g.name}</b>
+                      <Icon name={g.source === "idp" ? "id" : "users"} className="subtle" />
+                      <GroupName g={g} />
                     </span>
                   </td>
                   <td>{g.source === "idp" ? <Badge icon="id">{t("groups.fromIdp", { ref: g.idp_ref ?? "" })}</Badge> : <Badge>{t("groups.local")}</Badge>}</td>
@@ -67,6 +68,18 @@ export default function CfgGroups() {
   );
 }
 
+/** IdP groups are named "<provider>:<group>" unless mapped; the provider prefix is set off. */
+function GroupName({ g }: { g: Group }) {
+  const i = g.name.indexOf(":");
+  if (g.source !== "idp" || i < 0) return <b>{g.name}</b>;
+  return (
+    <span>
+      <span className="subtle mono">{g.name.slice(0, i + 1)}</span>
+      <b>{g.name.slice(i + 1)}</b>
+    </span>
+  );
+}
+
 function GroupDrawer({ g, onClose }: { g: Group; onClose: () => void }) {
   const t = useT();
   const qc = useQueryClient();
@@ -82,21 +95,26 @@ function GroupDrawer({ g, onClose }: { g: Group; onClose: () => void }) {
   const ro = g.managed_by === "file";
   const save = useMutation({
     mutationFn: async () => {
-      if (!idp) await api.put(`${V1}/groups/${g.id}/members`, { user_ids: members });
-      await api.put(`${V1}/groups/${g.id}/roles`, { roles });
+      // members and roles are separate requests; either may become a dual-control proposal (202)
+      let proposed = false;
+      if (!idp && [...members].sort().join() !== [...(g.members ?? [])].sort().join()) proposed = isProposal(await api.put<unknown>(`${V1}/groups/${g.id}/members`, { user_ids: members }));
+      if ([...roles].sort().join() !== [...(g.roles ?? [])].sort().join()) proposed = isProposal(await api.put<unknown>(`${V1}/groups/${g.id}/roles`, { roles })) || proposed;
+      return proposed;
     },
-    onSuccess: () => {
+    onSuccess: (proposed) => {
       void qc.invalidateQueries({ queryKey: ["groups"] });
       void qc.invalidateQueries({ queryKey: ["users"] });
-      toast(t("groups.saved"));
+      void qc.invalidateQueries({ queryKey: ["dual-control"] });
+      if (!proposed) toast(t("groups.saved"));
       onClose();
     },
   });
   const remove = useMutation({
-    mutationFn: () => api.del(`${V1}/groups/${g.id}`),
-    onSuccess: () => {
+    mutationFn: () => api.del<unknown>(`${V1}/groups/${g.id}`),
+    onSuccess: (r) => {
       void qc.invalidateQueries({ queryKey: ["groups"] });
-      toast(t("groups.deleted"));
+      void qc.invalidateQueries({ queryKey: ["dual-control"] });
+      if (!isProposal(r)) toast(t("groups.deleted"));
       onClose();
     },
   });
@@ -130,7 +148,7 @@ function GroupDrawer({ g, onClose }: { g: Group; onClose: () => void }) {
         <div className="label">{t("users.roles")}</div>
         <div className={s.checks}>
           {["admin", "auditor"].map((r) => (
-            <Checkbox key={r} checked={roles.includes(r)} disabled={ro} onChange={(v) => setRoles((x) => (v ? [...x, r] : x.filter((y) => y !== r)))}>
+            <Checkbox key={r} checked={roles.includes(r)} disabled={ro || conflicts(r, roles)} onChange={(v) => setRoles((x) => (v ? [...x, r] : x.filter((y) => y !== r)))}>
               {t(`role.${r}`)}
             </Checkbox>
           ))}
@@ -167,6 +185,7 @@ function GroupDrawer({ g, onClose }: { g: Group; onClose: () => void }) {
           }
         >
           <p>{t("groups.deleteBody")}</p>
+          {remove.isError && <Notice tone="err">{isApiError(remove.error) ? remove.error.message : t("common.error")}</Notice>}
         </Dialog>
       )}
     </Drawer>

@@ -9,7 +9,7 @@ import { api, isApiError, saveResponse } from "../../api/client";
 import { keys, q, V1 } from "../../api/queries";
 import type { ApiToken, FlowOptions, SSHKey, TotpEnrollment } from "../../api/types";
 import { useT, type TFunc } from "../../i18n";
-import { Avatar, Badge, Button, Card, CardBody, CardHeader, Checkbox, CommandChip, Dialog, Empty, Field, FingerprintChip, Icon, Kv, LabeledInput, Notice, PageHeader, Select, SkeletonRows, Tag, Textarea, toast } from "../../ui";
+import { Avatar, Badge, Button, Card, CardBody, CardHeader, Checkbox, CommandChip, Dialog, Empty, Field, FingerprintChip, GroupTag, Icon, Kv, LabeledInput, Notice, PageHeader, Select, SkeletonRows, Tag, Textarea, toast } from "../../ui";
 import { relative, when } from "../../lib/fmt";
 import { createCredential, webauthnSupported } from "../../lib/webauthn";
 
@@ -40,7 +40,7 @@ export default function Profile() {
                 [t("users.login"), <code key="n">{me.user.name}</code>],
                 [t("users.email"), me.user.email || "—"],
                 [t("users.roles"), <span key="r" className="row">{me.roles.map((r) => <Badge key={r} tone={r === "admin" ? "accent" : r === "auditor" ? "seal" : "default"}>{t(`role.${r}`)}</Badge>)}{!me.roles.length && t(`role.${role}`)}</span>],
-                [t("users.groups"), <span key="g" className="row">{me.groups.map((g) => <Tag key={g} k={g} />)}{!me.groups.length && "—"}</span>],
+                [t("users.groups"), <span key="g" className="row">{me.groups.map((g) => <GroupTag key={g} name={g} providers={(system.data?.providers ?? []).map((p) => p.id)} />)}{!me.groups.length && "—"}</span>],
                 [t("profile.signedIn"), `${methodLabel(me.method, me.user.source, system.data?.providers)} · ${relative(me.auth_time)}`],
               ]}
             />
@@ -285,8 +285,8 @@ function PasskeyDialog({ t, onClose }: { t: TFunc; onClose: () => void }) {
   );
 }
 
-/** internal/api Scopes */
-const SCOPES = ["read", "targets:write", "policies:write", "users:write", "audit:read", "audit:export", "requests:decide", "cli"];
+/** internal/api token scopes; "cli" is only issued by `ferret login` */
+const SCOPES = ["read", "targets:write", "policies:write", "users:write", "audit:read", "audit:export", "requests:decide", "metrics"];
 
 function Tokens({ t }: { t: TFunc }) {
   const qc = useQueryClient();

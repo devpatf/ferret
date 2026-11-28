@@ -41,6 +41,23 @@ export function Tag({ k, v, children }: { k?: string; v?: string; children?: Rea
   );
 }
 
+/**
+ * A group name. IdP groups are namespaced by their provider ("corp:db-team") unless the provider maps
+ * them; those get the provider prefix and an id icon so they read differently from local groups.
+ * `providers` are the configured provider ids (a local group name may contain ":" too).
+ */
+export function GroupTag({ name, providers }: { name: string; providers: string[] }) {
+  const i = name.indexOf(":");
+  if (i > 0 && providers.includes(name.slice(0, i)))
+    return (
+      <span className={cx(s.tag, s.idpTag)} title={translate("common.idpGroup", { provider: name.slice(0, i) })}>
+        <Icon name="id" size={12} />
+        {name.slice(0, i)}:<b>{name.slice(i + 1)}</b>
+      </span>
+    );
+  return <Tag k={name} />;
+}
+
 export function Tags({ tags, children }: { tags?: Record<string, string> | null; children?: ReactNode }) {
   return (
     <span className={s.tags}>

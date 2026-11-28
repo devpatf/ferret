@@ -4,14 +4,19 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import s from "./config.module.css";
 import { usePageTitle } from "../../app/title";
 import { useSession } from "../../app/session";
-import { api, isApiError } from "../../api/client";
+import { api, isApiError, isProposal } from "../../api/client";
 import { q, V1 } from "../../api/queries";
 import type { User } from "../../api/types";
 import { useT } from "../../i18n";
-import { Avatar, Badge, Button, Card, Checkbox, Dialog, Drawer, Empty, Input, Kv, LabeledInput, Notice, PageHeader, SkeletonRows, TableWrap, Tag, tableCls, toast } from "../../ui";
+import { Avatar, Badge, Button, Card, Checkbox, Dialog, Drawer, Empty, Field, Input, Kv, LabeledInput, Notice, PageHeader, Select, SkeletonRows, TableWrap, GroupTag, tableCls, toast } from "../../ui";
 import { relative, when } from "../../lib/fmt";
 
 const ROLES = ["admin", "auditor", "user"] as const;
+
+/** admin and auditor are mutually exclusive (the API answers 400 for both): the other one is locked. */
+export function conflicts(role: string, selected: string[]): boolean {
+  return (role === "admin" && selected.includes("auditor")) || (role === "auditor" && selected.includes("admin"));
+}
 
 export default function CfgUsers() {
   const t = useT();
@@ -27,6 +32,7 @@ export default function CfgUsers() {
     const f = filter.toLowerCase();
     return (users.data ?? []).filter((u) => !f || `${u.name} ${u.email ?? ""} ${u.display_name ?? ""} ${(u.groups ?? []).join(" ")}`.toLowerCase().includes(f));
   }, [users.data, filter]);
+  const providerIds = (system.data?.providers ?? []).map((p) => p.id);
   const providerName = (src: string) => (src.startsWith("oidc:") ? system.data?.providers.find((p) => p.id === src.slice(5))?.name ?? src.slice(5) : t("users.local"));
   return (
     <>
@@ -35,7 +41,7 @@ export default function CfgUsers() {
         description={t("users.lead")}
         actions={
           <Button icon="plus" onClick={() => setCreating(true)}>
-            {t("users.newLocal")}
+            {t("users.newUser")}
           </Button>
         }
       />
@@ -84,7 +90,7 @@ export default function CfgUsers() {
                       {u.break_glass && <Badge tone="warn" icon="shield">{t("users.breakglass")}</Badge>}
                     </span>
                   </td>
-                  <td className="muted">{(u.groups ?? []).join(", ") || "—"}</td>
+                  <td>{(u.groups ?? []).length ? <span className="row">{(u.groups ?? []).map((g) => <GroupTag key={g} name={g} providers={providerIds} />)}</span> : <span className="muted">—</span>}</td>
                   <td className="num">{u.last_sso_at ? relative(u.last_sso_at) : "—"}</td>
                   <td>
                     <Badge tone={u.status === "active" ? "ok" : "default"}>{u.status === "active" ? t("common.active") : t("common.disabled")}</Badge>
@@ -95,13 +101,13 @@ export default function CfgUsers() {
           </table>
         </TableWrap>
       )}
-      {open && <UserDrawer u={open} provider={providerName(open.source)} onClose={() => setParams({})} />}
+      {open && <UserDrawer u={open} provider={providerName(open.source)} providerIds={providerIds} onClose={() => setParams({})} />}
       {creating && <NewUserDialog onClose={() => setCreating(false)} />}
     </>
   );
 }
 
-function UserDrawer({ u, provider, onClose }: { u: User; provider: string; onClose: () => void }) {
+function UserDrawer({ u, provider, providerIds, onClose }: { u: User; provider: string; providerIds: string[]; onClose: () => void }) {
   const t = useT();
   const qc = useQueryClient();
   const { me } = useSession();
@@ -110,10 +116,14 @@ function UserDrawer({ u, provider, onClose }: { u: User; provider: string; onClo
   useEffect(() => setRoles(u.roles ?? []), [u]);
   const self = u.id === me.user.id;
   const saveRoles = useMutation({
+    // granting or revoking admin/auditor is a privileged change: with dual control on the answer is
+    // 202 {proposal} (the client shows the "pending second approval" toast), otherwise a re-auth
     mutationFn: () => api.put(`${V1}/users/${u.id}/roles`, { roles }),
-    onSuccess: () => {
+    onSuccess: (r) => {
       void qc.invalidateQueries({ queryKey: ["users"] });
-      toast(t("users.rolesSaved"));
+      void qc.invalidateQueries({ queryKey: ["dual-control"] });
+      if (isProposal(r)) setRoles(u.roles ?? []);
+      else toast(t("users.rolesSaved"));
     },
   });
   const disable = useMutation({
@@ -134,10 +144,11 @@ function UserDrawer({ u, provider, onClose }: { u: User; provider: string; onClo
     onError: (e) => toast(isApiError(e) ? e.message : t("common.error"), { icon: "x", tone: "err" }),
   });
   const remove = useMutation({
-    mutationFn: () => api.del(`${V1}/users/${u.id}`),
-    onSuccess: () => {
+    mutationFn: () => api.del<unknown>(`${V1}/users/${u.id}`),
+    onSuccess: (r) => {
       void qc.invalidateQueries({ queryKey: ["users"] });
-      toast(t("users.deleted"));
+      void qc.invalidateQueries({ queryKey: ["dual-control"] });
+      if (!isProposal(r)) toast(t("users.deleted"));
       onClose();
     },
   });
@@ -175,7 +186,7 @@ function UserDrawer({ u, provider, onClose }: { u: User; provider: string; onClo
           [t("users.source"), provider],
           [t("users.created"), `${when(u.created_at)} UTC`],
           [t("users.lastSso"), u.last_sso_at ? `${when(u.last_sso_at)} UTC · ${relative(u.last_sso_at)}` : "—"],
-          [t("users.groups"), (u.groups ?? []).length ? <span key="g" className="row">{(u.groups ?? []).map((g) => <Tag key={g} k={g} />)}</span> : "—"],
+          [t("users.groups"), (u.groups ?? []).length ? <span key="g" className="row">{(u.groups ?? []).map((g) => <GroupTag key={g} name={g} providers={providerIds} />)}</span> : "—"],
           [t("common.status"), u.status],
         ]}
       />
@@ -184,12 +195,12 @@ function UserDrawer({ u, provider, onClose }: { u: User; provider: string; onClo
         <div className="label">{t("users.roles")}</div>
         <div className={s.checks}>
           {ROLES.map((r) => (
-            <Checkbox key={r} checked={roles.includes(r)} disabled={self && r === "admin"} onChange={(v) => setRoles((x) => (v ? [...x, r] : x.filter((y) => y !== r)))}>
+            <Checkbox key={r} checked={roles.includes(r)} disabled={(self && r === "admin") || conflicts(r, roles)} onChange={(v) => setRoles((x) => (v ? [...x, r] : x.filter((y) => y !== r)))}>
               {t(`role.${r}`)} <span className="subtle small">· {t(`users.roleHint.${r}`)}</span>
             </Checkbox>
           ))}
         </div>
-        {roles.includes("admin") && roles.includes("auditor") && <Notice tone="warn">{t("users.sodWarning")}</Notice>}
+        <p className="small muted">{t("users.sodNote")}</p>
         {u.source.startsWith("oidc:") && <p className="small muted">{t("users.idpRolesNote")}</p>}
         {saveRoles.isError && <Notice tone="err">{isApiError(saveRoles.error) ? saveRoles.error.message : t("common.error")}</Notice>}
         <div>
@@ -222,11 +233,18 @@ function UserDrawer({ u, provider, onClose }: { u: User; provider: string; onClo
 function NewUserDialog({ onClose }: { onClose: () => void }) {
   const t = useT();
   const qc = useQueryClient();
+  const system = useQuery(q.system());
+  const providers = system.data?.providers ?? [];
+  const [source, setSource] = useState("local");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [subject, setSubject] = useState("");
+  const local = source === "local";
   const m = useMutation({
-    mutationFn: () => api.post(`${V1}/users`, { name, email: email || undefined, password }),
+    // SSO users are pre-provisioned (no password); they are linked on their first login by the IdP
+    // subject, or by a verified email when no subject is given
+    mutationFn: () => api.post(`${V1}/users`, local ? { name, email: email || undefined, password } : { name, email: email || undefined, source, subject: subject.trim() || undefined }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["users"] });
       toast(t("users.createdToast", { name }));
@@ -235,22 +253,38 @@ function NewUserDialog({ onClose }: { onClose: () => void }) {
   });
   return (
     <Dialog
-      title={t("users.newLocal")}
+      title={local ? t("users.newLocal") : t("users.newSso")}
       onClose={onClose}
       footer={
         <>
           <Button onClick={onClose}>{t("common.cancel")}</Button>
-          <Button variant="primary" busy={m.isPending} disabled={!name || password.length < 12} onClick={() => m.mutate()}>
+          <Button variant="primary" busy={m.isPending} disabled={!name || (local && password.length < 12)} onClick={() => m.mutate()}>
             {t("common.create")}
           </Button>
         </>
       }
     >
-      <Notice tone="warn" icon="shield">{t("users.localNote")}</Notice>
+      {providers.length > 0 && (
+        <Field label={t("users.source")} htmlFor="nu-source">
+          <Select id="nu-source" value={source} onChange={(e) => setSource(e.target.value)}>
+            <option value="local">{t("users.local")}</option>
+            {providers.map((p) => (
+              <option key={p.id} value={`oidc:${p.id}`}>
+                {p.name}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      )}
+      {local ? <Notice tone="warn" icon="shield">{t("users.localNote")}</Notice> : <Notice icon="sso">{t("users.ssoNote")}</Notice>}
       {m.isError && <Notice tone="err">{isApiError(m.error) ? m.error.message : t("common.error")}</Notice>}
-      <LabeledInput label={t("users.login")} mono value={name} onChange={(e) => setName(e.target.value)} placeholder="breakglass2" data-autofocus />
-      <LabeledInput label={t("users.email")} type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="ops@example.com" />
-      <LabeledInput label={t("login.password")} type="password" value={password} onChange={(e) => setPassword(e.target.value)} hint={t("setup.pwHint")} autoComplete="new-password" />
+      <LabeledInput label={t("users.login")} mono value={name} onChange={(e) => setName(e.target.value)} placeholder={local ? "breakglass2" : "carol"} data-autofocus />
+      <LabeledInput label={t("users.email")} type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="ops@example.com" hint={local ? undefined : t("users.emailLinkHint")} />
+      {local ? (
+        <LabeledInput label={t("login.password")} type="password" value={password} onChange={(e) => setPassword(e.target.value)} hint={t("setup.pwHint")} autoComplete="new-password" />
+      ) : (
+        <LabeledInput label={t("users.subject")} mono value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="8d1c0f3e-…" hint={t("users.subjectHint")} />
+      )}
     </Dialog>
   );
 }
