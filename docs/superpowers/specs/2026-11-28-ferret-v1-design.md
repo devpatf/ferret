@@ -359,7 +359,7 @@ Die Idee stammt von `systemd-journald` FSS, umgesetzt mit einer einfachen Schlü
 | Syslog RFC 5424 über TLS (RFC 5425) | jedes Ereignis als JSON | für SIEM und Loki über Vector o. ä. |
 | HTTP-Webhook | Ereignisse in Batches, HMAC-signiert | für eigene Pipelines |
 | Datei JSONL | jedes Ereignis | für lokale Log-Shipper |
-| **S3 mit Object Lock** | Segmente (z. B. 1 Minute) + Checkpoints, Compliance-Mode mit Retention | AWS, MinIO, Backblaze B2, Ceph RGW. Ferret prüft beim Einrichten, ob Object Lock wirklich aktiv ist |
+| **S3 mit Object Lock** | Segmente (z. B. 1 Minute) + Checkpoints, Compliance-Mode mit Retention | AWS, MinIO, RustFS, Backblaze B2, Ceph RGW. Ferret prüft beim Einrichten, ob Object Lock wirklich aktiv ist |
 
 - **Zustellung:** Eine Outbox in `audit.db` hält pro Senke einen Cursor. Zugestellt wird at-least-once in Reihenfolge,
   Empfänger deduplizieren über `seq`. Der Rückstand jeder Senke ist eine Metrik und erscheint auf der Integrity-Seite.
@@ -520,7 +520,7 @@ internal/notify/         Webhook, ntfy
 web/                     React-App (Vite), Build → internal/api/webdist (embed)
 docs/                    Spec, audit-format.md, openapi.yaml, design/
 deploy/                  Dockerfile, compose, systemd, GoReleaser
-test/e2e/                Container-Lab: OpenSSH-Ziele, Dex, MinIO (Object Lock)
+test/e2e/                Container-Lab: OpenSSH-Ziele, Dex, RustFS (Object Lock)
 ```
 
 Bibliotheken: `golang.org/x/crypto/ssh`, `coreos/go-oidc/v3`, `golang.org/x/oauth2`, `go-webauthn/webauthn`,
@@ -557,7 +557,7 @@ Hardware-Keys für CAs, Inklusionsbeweise per Merkle-Baum für einzelne Ereignis
   werden, Tail-Truncation nur mit `--against`.
 - **E2E** (Container): echter OpenSSH-Client gegen Ferret gegen OpenSSH-Ziele. Abgedeckt sind `ssh` direkt und mit `-J`,
   `scp` (SFTP und Legacy), `sftp`, `rsync`, Port-Forwards, abgelehnte Kanäle, Host-Key-Mismatch, Zertifikate zum Ziel,
-  Dex als IdP für Web- und Browser-Bestätigung sowie MinIO mit Object Lock als Senke.
+  Dex als IdP für Web- und Browser-Bestätigung sowie RustFS mit Object Lock als Senke.
 - **Testdaten** sind ausschließlich neutral (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `ferret.example.com`,
   db01/cobalt/hydra). Das Repo ist öffentlich.
 

@@ -1,4 +1,4 @@
-# Hub host of the e2e lab: Ferret, Dex (OIDC) and MinIO with Object Lock (WORM audit sink).
+# Hub host of the e2e lab: Ferret, Dex (OIDC) and RustFS with Object Lock (WORM audit sink).
 # Rendered by up.sh; ${HUB_IP} is the hub's overlay address.
 name: ferret-lab
 services:
@@ -14,7 +14,7 @@ services:
       - ./master.key:/run/secrets/ferret_master_key:ro
       - ./oidc_secret:/run/secrets/oidc_dex:ro
       - ferret-data:/var/lib/ferret
-    depends_on: [dex, minio]
+    depends_on: [dex, s3]
     mem_limit: 256m
   dex:
     image: ghcr.io/dexidp/dex:v2.41.1
@@ -23,16 +23,17 @@ services:
     ports: ["${HUB_IP}:5556:5556"]
     volumes: ["./dex.yaml:/etc/dex/config.yaml:ro"]
     mem_limit: 64m
-  minio:
-    image: ${MINIO_IMAGE:-pgsty/minio:RELEASE.2026-08-04T00-00-00Z}  # community MinIO build; upstream images are discontinued
+  s3:
+    # RustFS (Apache-2.0) as S3-compatible WORM sink: Object Lock in COMPLIANCE mode.
+    image: ${S3_IMAGE:-rustfs/rustfs:1.0.7}
     restart: unless-stopped
-    command: ["server", "/data", "--console-address", ":9001"]
+    command: ["/data"]
     environment:
-      MINIO_ROOT_USER: ferretlab
-      MINIO_ROOT_PASSWORD: ${MINIO_PASSWORD}
+      RUSTFS_ACCESS_KEY: ferretlab
+      RUSTFS_SECRET_KEY: ${S3_SECRET}
     ports: ["${HUB_IP}:9100:9000"]
-    volumes: ["minio-data:/data"]
+    volumes: ["s3-data:/data"]
     mem_limit: 256m
 volumes:
   ferret-data: {}
-  minio-data: {}
+  s3-data: {}
