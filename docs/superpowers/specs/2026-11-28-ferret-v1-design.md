@@ -176,9 +176,13 @@ gültigem Zertifikat jede Verbindung im Browser bestätigen (Passkey-Tipp). Tech
 **Tickets** für externe Personen ohne Account: einmalige oder begrenzte Zugänge für Ziel, Login, Zeitraum und Anzahl
 Nutzungen. Der Ticket-Code wird über keyboard-interactive abgefragt und steht nie im Benutzernamen, also auch nicht in Logs.
 
-**Schutz:** Rate-Limits pro IP und pro User, schrittweise Sperre nach Fehlversuchen, `MaxAuthTries` 6. Jeder
-Fehlversuch wird als Audit-Ereignis geschrieben. Hinter einem Load-Balancer liefert **PROXY protocol v2** am SSH-Port
-die echte Client-IP. Am HTTP-Port wird `X-Forwarded-For` nur von konfigurierten Proxies akzeptiert, sonst würde das Audit
+**Schutz:** Rate-Limits pro IP (IPv6 pro /64) und pro User, schrittweise Sperre nach Fehlversuchen, `MaxAuthTries` 6.
+Die Sperre pro User zählt nur Fehlversuche nach dem Besitznachweis (gültige Signatur), damit ein fremder öffentlicher
+Schlüssel den Nutzer nicht aussperren kann. Browser-Logins haben ein eigenes Budget (Start-Rate pro /64 und gesamt,
+wenige gleichzeitig offene pro /64 und gesamt); nur eine Verbindung mit offenem Browser-Login darf die Handshake-Frist
+verlängern. Jeder Fehlversuch wird als Audit-Ereignis geschrieben; Ablehnungen durch ein Limit werden pro Quelle
+zusammengefasst (das erste Ereignis immer, danach höchstens eines pro Minute mit Anzahl). Hinter einem Load-Balancer
+liefert **PROXY protocol v2** am SSH-Port die echte Client-IP. Am HTTP-Port wird `X-Forwarded-For` nur von konfigurierten Proxies akzeptiert, sonst würde das Audit
 falsche IPs enthalten.
 
 ## 5. Datenmodell (`ferret.db`)
@@ -246,7 +250,9 @@ recording:
   `allow`-Regeln entscheidet die höchste `priority` über die Rechte, sie werden nicht vereinigt. Das hält Ergebnisse
   nachvollziehbar.
 - **Neubewertung:** Bei jedem neuen Kanal und jedem Request wird erneut geprüft. Ändert sich eine Policy, prüft Ferret
-  laufende Sitzungen neu und beendet sie bei Bedarf.
+  laufende Sitzungen neu und beendet sie bei Bedarf. Ebenso endet eine Sitzung, wenn das Login-Credential ungültig
+  wird: User gesperrt, Ticket abgelaufen, User-Zertifikat widerrufen, SSH-Key gelöscht oder abgelaufen, oder die
+  SSO-Frische eines Keys (`sso_freshness_days`) überschritten.
 - **Simulator** (UI, API und CLI): `ferret policy test alice root@db01 --action shell --from 203.0.113.9 --at "Mon 09:00"`
   liefert die Entscheidung, die ausschlaggebende Regel und jede nicht erfüllte Bedingung als Begründung.
 - **Admins** unterliegen denselben Policies und werden ebenfalls aufgezeichnet. Eine Rolle ohne Aufzeichnung gibt es nicht.

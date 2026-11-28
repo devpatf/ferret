@@ -74,6 +74,7 @@ type sessionChan struct {
 	command string
 
 	sftp      *sftpParser
+	sftpOut   sync.Mutex // serialises SFTP packets to the client (target answers and Ferret's own)
 	scp       *scpParser
 	execLeft  atomic.Int64 // remaining exec output capture budget
 	truncated atomic.Bool
@@ -427,12 +428,14 @@ func (c *sessionChan) begin(kind, command string) {
 	c.inPump.Add(1)
 	c.outPumps.Add(2)
 	c.mu.Unlock()
+	if c.sftp != nil {
+		c.beginSFTP()
+		return
+	}
 	go func() { // client → target
 		defer c.inPump.Done()
 		c.pump(c.up, c.down, func(p []byte) error {
 			switch {
-			case c.sftp != nil:
-				return c.sftp.client(p)
 			case c.scp != nil:
 				c.scp.client(p)
 			case interactive && c.s.recordingFull():
@@ -446,10 +449,7 @@ func (c *sessionChan) begin(kind, command string) {
 		_ = c.up.CloseWrite()
 	}()
 	out := func(p []byte) error {
-		switch {
-		case c.sftp != nil:
-			return c.sftp.server(p)
-		case c.scp != nil:
+		if c.scp != nil {
 			c.scp.server(p)
 		}
 		return c.output(p, kind, interactive)
@@ -471,12 +471,92 @@ func (c *sessionChan) begin(kind, command string) {
 	go func() { // target stderr → client
 		defer outDone()
 		c.pump(c.down.Stderr(), c.up.Stderr(), func(p []byte) error {
-			if c.sftp != nil {
-				return nil
-			}
 			return c.output(p, kind, interactive)
 		}, false)
 	}()
+}
+
+// beginSFTP starts the pumps of an SFTP channel. Both directions go through the parser, which
+// passes on complete packets only; requests it refuses are answered by Ferret, so writes to the
+// client are serialised per packet.
+func (c *sessionChan) beginSFTP() {
+	toClient := func(b []byte) error {
+		c.sftpOut.Lock()
+		defer c.sftpOut.Unlock()
+		_, err := c.down.Write(b)
+		return err
+	}
+	go func() { // client → target
+		defer c.inPump.Done()
+		c.sftpPump(c.down, func(p []byte) error {
+			c.s.touch()
+			fwd, reply, err := c.sftp.feedClient(p)
+			if err != nil {
+				return err
+			}
+			if len(reply) > 0 {
+				if err := toClient(reply); err != nil {
+					return err
+				}
+			}
+			if len(fwd) > 0 {
+				_, err = c.up.Write(fwd)
+			}
+			return err
+		})
+		_ = c.up.CloseWrite()
+	}()
+	var outLeft atomic.Int32
+	outLeft.Store(2)
+	outDone := func() {
+		if outLeft.Add(-1) == 0 {
+			_ = c.down.CloseWrite()
+		}
+		c.outPumps.Done()
+	}
+	go func() { // target stdout → client
+		defer outDone()
+		c.sftpPump(c.up, func(p []byte) error {
+			fwd, err := c.sftp.feedServer(p)
+			if err == nil && len(fwd) > 0 {
+				err = toClient(fwd)
+			}
+			return err
+		})
+	}()
+	go func() { // target stderr → client (not part of the protocol)
+		defer outDone()
+		c.pump(c.down.Stderr(), c.up.Stderr(), nil, false)
+	}()
+}
+
+// sftpPump reads src and hands every chunk to feed until either fails. A protocol violation ends
+// the whole session (fail closed) after it was audited.
+func (c *sessionChan) sftpPump(src io.Reader, feed func([]byte) error) {
+	buf := make([]byte, 32*1024)
+	for {
+		n, err := src.Read(buf)
+		if n > 0 {
+			if ferr := feed(buf[:n]); ferr != nil {
+				if errors.Is(ferr, errSFTPProtocol) {
+					c.sftpViolation(ferr)
+				}
+				_ = c.down.Close()
+				_ = c.up.Close()
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (c *sessionChan) sftpViolation(err error) {
+	c.s.deps.log().Warn("sftp protocol violation", "session", c.s.info.ID, "err", err)
+	if c.s.event(audit.TSFTPOp, audit.SevWarning, audit.OutcomeDenied, map[string]any{"op": "protocol_violation", "reason": err.Error()}) == nil {
+		c.s.kill("SFTP protocol violation")
+	}
 }
 
 // output records terminal/exec output (bounded for exec) and feeds live viewers.

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -65,18 +66,29 @@ func (r *revalidator) checkAll(ctx context.Context) {
 			continue
 		}
 		p := ps.Params()
-		id, ok := r.currentIdentity(ctx, p)
+		id, gone, ok := r.currentIdentity(ctx, p, time.Now())
 		if !ok {
 			continue // transient error: try again next round
 		}
-		t, err := r.store.GetTarget(ctx, p.Target.ID)
-		if err != nil {
-			if !errors.Is(err, store.ErrNotFound) {
-				continue
+		var keep bool
+		var reason string
+		if gone != "" {
+			// the credential the session authenticated with is no longer valid
+			if ps.Terminate(gone) != nil {
+				continue // already ending
 			}
-			t = nil
+			reason = gone
+		} else {
+			t, err := r.store.GetTarget(ctx, p.Target.ID)
+			if err != nil {
+				if !errors.Is(err, store.ErrNotFound) {
+					continue
+				}
+				t = nil
+			}
+			keep, reason = ps.Recheck(ctx, id, t)
 		}
-		if keep, reason := ps.Recheck(ctx, id, t); !keep {
+		if !keep {
 			info := ps.Info()
 			r.logger.Info("session terminated by revalidation", "session", info.ID, "user", info.UserName, "reason", reason)
 			if _, err := r.audit.Emit(ctx, audit.Event{Type: audit.TSessionTerminated, Severity: audit.SevNotice, Actor: systemActor,
@@ -88,43 +100,67 @@ func (r *revalidator) checkAll(ctx context.Context) {
 	}
 }
 
-// currentIdentity rebuilds the session's identity from the current DB state. It returns (nil, true)
-// if the principal is gone (disabled user, deleted/expired ticket, revoked certificate) and
-// (_, false) on transient errors.
-func (r *revalidator) currentIdentity(ctx context.Context, p proxy.Params) (*core.Identity, bool) {
+// currentIdentity rebuilds the session's identity from the current DB state. It returns a
+// non-empty gone reason if the principal or the credential the session authenticated with is no
+// longer valid (deleted or disabled user, deleted or expired ticket, revoked certificate, deleted
+// or expired SSH key, SSH key whose SSO freshness lapsed) and ok=false on transient errors.
+func (r *revalidator) currentIdentity(ctx context.Context, p proxy.Params, now time.Time) (id *core.Identity, gone string, ok bool) {
 	old := p.Identity
 	if p.Ticket != nil {
 		t, err := r.store.FindTicketByHash(ctx, p.Ticket.SecretHash)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
-			return nil, true
+			return nil, "ticket removed", true
 		case err != nil:
-			return nil, false
-		case !time.Now().Before(t.ValidUntil):
-			return nil, true
+			return nil, "", false
+		case !now.Before(t.ValidUntil):
+			return nil, "ticket expired", true
 		}
-		return old, true
+		return old, "", true
 	}
 	if old == nil {
-		return nil, true
+		return nil, "account no longer active", true
 	}
 	u, err := r.store.GetUser(ctx, old.UserID)
 	if errors.Is(err, store.ErrNotFound) {
-		return nil, true
+		return nil, "account no longer active", true
 	} else if err != nil {
-		return nil, false
+		return nil, "", false
 	}
 	if !u.Active() {
-		return nil, true
+		return nil, "account no longer active", true
 	}
 	if old.CertSerial != 0 && r.ca.Revoked(old.CertSerial) {
-		return nil, true
+		return nil, "certificate revoked", true
 	}
-	id, err := r.store.IdentityFor(ctx, u, old.Method)
+	if old.Method == core.AuthPublicKey && old.KeyFP != "" {
+		if gone, ok := r.keyGone(ctx, u, old.KeyFP, now); gone != "" || !ok {
+			return nil, gone, ok
+		}
+	}
+	id, err = r.store.IdentityFor(ctx, u, old.Method)
 	if err != nil {
-		return nil, false
+		return nil, "", false
 	}
 	id.ACR, id.AMR, id.SourceIP, id.AuthTime = old.ACR, old.AMR, old.SourceIP, old.AuthTime
 	id.CertSerial, id.KeyFP, id.TicketID, id.TokenID, id.Scopes = old.CertSerial, old.KeyFP, old.TicketID, old.TokenID, old.Scopes
-	return id, true
+	return id, "", true
+}
+
+// keyGone re-applies the login checks of a registered SSH key (sshd checkKey) to a running session.
+func (r *revalidator) keyGone(ctx context.Context, u *core.User, fp string, now time.Time) (string, bool) {
+	k, err := r.store.GetSSHKeyByFingerprint(ctx, fp)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return "SSH key removed", true
+	case err != nil:
+		return "", false
+	case k.UserID != u.ID:
+		return "SSH key removed", true
+	case k.ExpiresAt != nil && !now.Before(*k.ExpiresAt):
+		return "SSH key expired", true
+	case k.SSOFreshnessDays > 0 && (u.LastSSOAt == nil || now.Sub(*u.LastSSOAt) > time.Duration(k.SSOFreshnessDays)*24*time.Hour):
+		return fmt.Sprintf("SSH key requires an SSO login within the last %d days", k.SSOFreshnessDays), true
+	}
+	return "", true
 }

@@ -230,9 +230,14 @@ func (s *Server) TestTargetLogin(ctx context.Context, t *core.Target, login stri
 func (s *Server) HostPublicKey() ssh.PublicKey
 type Limits struct {
     IPFailures, UserFailures int; Window, Lockout time.Duration  // defaults 30, 10, 10m, 5m (doubling up to 1h)
-    ApprovalsPerIP, MaxUnauthPerIP, MaxUnauth int                // defaults 10, 16, 512
-    HandshakeTimeout time.Duration                               // default 30s (extended during browser approvals)
+    ApprovalsPerIP, ApprovalsTotal int                           // browser logins started per window: 10 per source, 300 in total
+    MaxPendingApprovalsPerIP, MaxPendingApprovals int            // concurrently pending browser logins: 3 per source, 64 in total
+    MaxUnauthPerIP, MaxUnauth int                                // defaults 16, 512
+    HandshakeTimeout time.Duration                               // default 30s (extended only while holding a pending-approval slot)
 }
+// All per-source limits count IPv6 sources by their /64. Refusals by a limit are audited as
+// auth.failure (outcome denied): the first per source and reason, then at most once a minute with
+// data.suppressed = refusals since the last event.
 type TargetTest struct {
     Reachable bool `json:"reachable"`; Error string `json:"error,omitempty"`
     HostKeyType string `json:"host_key_type"`; Fingerprint string `json:"fingerprint"`; Randomart string `json:"randomart"`
@@ -251,9 +256,18 @@ Behaviour the other streams can rely on:
   as `session.terminated` with `data.by="system"`.
 - `cert.issued` for target certificates carries `data.kind="target"`, `serial` (decimal string),
   `principals`, `valid_before`, `extensions`, `source_address`.
-- `sftp.op` data: `op` (open|read|write|remove|rename|mkdir|rmdir|setstat|symlink|hardlink|upload|download),
-  `path`, `target`, `bytes_read`, `bytes_written`, `sha256` (sequential whole-file transfers), `outcome`;
-  legacy scp events have `protocol="scp"`.
+- `sftp.op` data: `op` (open|read|write|remove|rename|mkdir|rmdir|setstat|symlink|hardlink|copy|upload|download),
+  `path`, `target`, `bytes_read`, `bytes_written`, `sha256` (sequential whole-file transfers), `copied`
+  (write target of a server-side `copy-data`, no hash), `outcome`; legacy scp events have `protocol="scp"`.
+  Ferret forwards only SFTP v3 requests and the extended requests it parses (`posix-rename@openssh.com`,
+  `hardlink@openssh.com`, `lsetstat@openssh.com`, `copy-data`, `fsync@openssh.com`, `statvfs@openssh.com`,
+  `fstatvfs@openssh.com`, `limits@openssh.com`, `expand-path@openssh.com`, `home-directory`,
+  `users-groups-by-id@openssh.com`) and filters the server's VERSION advertisement accordingly. Any other
+  extended request or unknown packet type is answered by Ferret with `SSH_FX_OP_UNSUPPORTED` and audited
+  as `op="extended"` (`name`) / `op="unsupported"` (`type`) with outcome `denied` (the first 32 per channel,
+  then one summary with `suppressed`). A request id reused while still pending, more than 8192
+  outstanding requests or 4096 open files is a protocol violation: `op="protocol_violation"` (`reason`),
+  then the session is terminated (`session.terminated`, `by="system"`).
 - Store additions (ssh): `(*store.Store).FindTicketByHash(ctx, secretHash)` in `internal/store/ssh_tickets.go`.
 
 ### 4.5 auth → ssh: browser confirmation (implemented by **api** in `internal/auth`)

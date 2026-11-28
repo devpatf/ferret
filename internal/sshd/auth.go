@@ -26,10 +26,12 @@ import (
 // connState is the per-connection authentication state. The auth callbacks run sequentially in
 // the handshake goroutine; fields are read by other goroutines only after the handshake.
 type connState struct {
-	srv *Server
-	raw net.Conn
-	ip  netip.Addr
-	ctx context.Context
+	srv      *Server
+	raw      net.Conn
+	ip       netip.Addr
+	src      netip.Addr // sourceKey(ip): the unit of all per-source limits
+	ctx      context.Context
+	deadline time.Time // handshake deadline without a pending browser login
 
 	mu        sync.Mutex
 	authUser  string // SSH user name the identity was established for
@@ -66,14 +68,16 @@ func sanitize(s string, n int) string {
 	}, strings.ToValidUTF8(s, "?"))
 }
 
-// fail audits a failed authentication step and feeds the rate limiters.
+// fail audits a failed authentication step and feeds the per-source rate limiter. The per-user
+// lockout is fed separately (failProven): a failure only counts against a user once the client
+// proved possession of one of the user's credentials, otherwise anybody who knows a user's public
+// key (or an expired / SSO-stale one) could lock the user out of every login path.
 func (st *connState) fail(conn ssh.ConnMetadata, method, reason string, user *core.User, extra map[string]any) {
 	st.failEvents++
 	s := st.srv
 	actor := audit.Actor{Kind: audit.ActorAnonymous, IP: st.ip.String(), Auth: method}
 	if user != nil {
 		actor.Kind, actor.ID, actor.Name = audit.ActorUser, user.ID, user.Name
-		s.userLim.fail(user.ID)
 	}
 	data := map[string]any{"method": method, "reason": reason, "transport": "ssh"}
 	if conn != nil {
@@ -83,12 +87,21 @@ func (st *connState) fail(conn ssh.ConnMetadata, method, reason string, user *co
 	for k, v := range extra {
 		data[k] = v
 	}
-	s.ipLim.fail(st.ip.String())
+	s.ipLim.fail(st.src.String())
 	if _, err := s.o.Audit.Emit(st.ctx, audit.Event{
 		Type: audit.TAuthFailure, Severity: audit.SevNotice, Actor: actor, Outcome: audit.OutcomeFailure, Data: data,
 	}); err != nil {
 		s.log.Error("audit auth.failure", "err", err)
 	}
+}
+
+// failProven is fail for a client that proved possession of the user's key (valid signature):
+// it also counts against the user's lockout.
+func (st *connState) failProven(conn ssh.ConnMetadata, method, reason string, user *core.User, extra map[string]any) {
+	if user != nil {
+		st.srv.userLim.fail(user.ID)
+	}
+	st.fail(conn, method, reason, user, extra)
 }
 
 // connFailed is called when the handshake ended without success.
@@ -222,7 +235,7 @@ func sourceAllowed(list string, ip netip.Addr) bool {
 // an identity: that only happens in verifiedPublicKey.
 func (st *connState) publicKey(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 	st.attempts++
-	if st.srv.ipLim.blocked(st.ip.String()) {
+	if st.srv.ipLim.blocked(st.src.String()) {
 		return nil, errRateLimited
 	}
 	if _, err := st.username(conn); err != nil {
@@ -272,7 +285,7 @@ func (st *connState) verifiedPublicKey(conn ssh.ConnMetadata, key ssh.PublicKey,
 		if res != nil {
 			u = res.user
 		}
-		st.fail(conn, methodOf(key), err.Error(), u, nil)
+		st.failProven(conn, methodOf(key), err.Error(), u, nil)
 		return nil, errAuth
 	}
 	id, err := st.srv.o.Store.IdentityFor(st.ctx, res.user, res.method)
@@ -306,7 +319,7 @@ func (st *connState) usernameError(conn ssh.ConnMetadata) error {
 func (st *connState) keyboardInteractive(conn ssh.ConnMetadata, client ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
 	st.attempts++
 	s := st.srv
-	if s.ipLim.blocked(st.ip.String()) {
+	if s.ipLim.blocked(st.src.String()) {
 		return nil, errRateLimited
 	}
 	u, err := st.username(conn)
@@ -316,19 +329,10 @@ func (st *connState) keyboardInteractive(conn ssh.ConnMetadata, client ssh.Keybo
 	browser := s.o.Approvals != nil && s.settingBool(st.ctx, "security.browser_login", true)
 	var appr *core.LoginApproval
 	instruction, question := "", "Ticket code: "
-	if browser && !s.apprLim.blocked(st.ip.String()) {
-		s.apprLim.fail(st.ip.String())
-		via := core.ViaDirect
-		if u.Target == "" {
-			via = core.ViaJump
-		}
-		appr, err = s.o.Approvals.Begin(st.ctx, core.LoginApprovalRequest{
-			Purpose: core.ApprovalLogin, SourceIP: st.ip.String(), ClientVersion: st.clientVersion(conn),
-			TargetName: u.Target, Login: u.Login, Via: via,
-		})
-		if err != nil {
-			s.log.Error("begin login approval", "err", err)
-			appr = nil
+	if browser {
+		var release func()
+		if appr, release = st.beginApproval(conn, u); appr != nil {
+			defer release()
 		}
 	}
 	approved := false
@@ -336,8 +340,11 @@ func (st *connState) keyboardInteractive(conn ssh.ConnMetadata, client ssh.Keybo
 		defer func() {
 			if !approved {
 				s.o.Approvals.Cancel(appr.ID)
+				// back to the normal handshake deadline (with a moment to deliver the failure)
+				_ = st.raw.SetDeadline(maxTime(st.deadline, s.now().Add(5*time.Second)))
 			}
 		}()
+		// Only a connection holding a pending-approval slot may wait this long.
 		_ = st.raw.SetDeadline(appr.ExpiresAt.Add(30 * time.Second))
 		_, _ = s.o.Audit.Emit(st.ctx, audit.Event{
 			Type: audit.TAuthAttempt, Severity: audit.SevInfo, Outcome: audit.OutcomePending,
@@ -390,6 +397,54 @@ func (st *connState) keyboardInteractive(conn ssh.ConnMetadata, client ssh.Keybo
 	}
 	id.SourceIP, id.ACR, id.AMR, id.AuthTime = st.ip, approver.ACR, approver.AMR, s.now().UTC()
 	return st.firstFactor(conn, id, nil)
+}
+
+// beginApproval starts a browser login if the source and the server still have budget for it:
+// a rate per source /64 and in total (approval.created and auth.attempt are audited per login)
+// and a small number of concurrently pending logins per source /64 and in total (each one keeps
+// an unauthenticated connection open for the approval's lifetime). Without budget the client
+// only gets the ticket prompt and the refusal is audited (aggregated, see limitNotice). The
+// returned release frees the pending slot.
+func (st *connState) beginApproval(conn ssh.ConnMetadata, u Username) (*core.LoginApproval, func()) {
+	s := st.srv
+	key := st.src.String()
+	extra := map[string]any{"method": core.AuthBrowser}
+	if s.apprLim.blocked(key) {
+		s.limitNotice(st.ctx, key, st.ip, "too many browser logins from this source", extra)
+		return nil, nil
+	}
+	if !s.pendingAppr.acquire(st.src) {
+		s.limitNotice(st.ctx, key, st.ip, "too many pending browser logins", extra)
+		return nil, nil
+	}
+	release := func() { s.pendingAppr.release(st.src) }
+	if !s.apprRate.take() {
+		release()
+		s.limitNotice(st.ctx, "*", st.ip, "browser login rate exceeded", extra)
+		return nil, nil
+	}
+	s.apprLim.fail(key)
+	via := core.ViaDirect
+	if u.Target == "" {
+		via = core.ViaJump
+	}
+	appr, err := s.o.Approvals.Begin(st.ctx, core.LoginApprovalRequest{
+		Purpose: core.ApprovalLogin, SourceIP: st.ip.String(), ClientVersion: st.clientVersion(conn),
+		TargetName: u.Target, Login: u.Login, Via: via,
+	})
+	if err != nil {
+		release()
+		s.log.Error("begin login approval", "err", err)
+		return nil, nil
+	}
+	return appr, release
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
 }
 
 func approvalText(title string, a *core.LoginApproval, now time.Time) string {
@@ -542,7 +597,7 @@ func (cs *confirmState) confirm(conn ssh.ConnMetadata, client ssh.KeyboardIntera
 	if id == nil || id.UserID == "" || s.o.Approvals == nil {
 		return nil, errAuth
 	}
-	if s.userLim.blocked(id.UserID) || s.ipLim.blocked(st.ip.String()) {
+	if s.userLim.blocked(id.UserID) || s.ipLim.blocked(st.src.String()) {
 		return nil, errRateLimited
 	}
 	appr, err := s.o.Approvals.Begin(st.ctx, core.LoginApprovalRequest{
@@ -571,7 +626,7 @@ func (cs *confirmState) confirm(conn ssh.ConnMetadata, client ssh.KeyboardIntera
 	cancel()
 	user := &core.User{ID: id.UserID, Name: id.UserName}
 	if err != nil || approver == nil || approver.UserID != id.UserID {
-		st.fail(conn, "confirm", "step-up confirmation denied or expired", user, map[string]any{"approval": appr.ID})
+		st.failProven(conn, "confirm", "step-up confirmation denied or expired", user, map[string]any{"approval": appr.ID})
 		return nil, &ssh.BannerError{Err: errAuth, Message: "Ferret: confirmation denied or expired.\r\n"}
 	}
 	approved = true
