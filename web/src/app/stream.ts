@@ -1,4 +1,5 @@
 // Server-sent events from GET /api/v1/events: invalidates TanStack Query caches and fans out to page listeners.
+// Every event's data is the audit event (internal/audit Event) that triggered it.
 import { useEffect, useState } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import type { AuditEvent } from "../api/types";
@@ -72,9 +73,24 @@ export function connectStream(qc: QueryClient): () => void {
       });
     }
   };
+  // A page kept in the back/forward cache would otherwise hold its stream open: browsers allow only
+  // six HTTP/1.1 connections per host, so a few reloads would starve every other request.
+  const onHide = () => {
+    clearTimeout(timer);
+    es?.close();
+    es = null;
+    setState("closed");
+  };
+  const onShow = (e: PageTransitionEvent) => {
+    if (e.persisted && !closed && !es) open();
+  };
+  window.addEventListener("pagehide", onHide);
+  window.addEventListener("pageshow", onShow);
   open();
   return () => {
     closed = true;
+    window.removeEventListener("pagehide", onHide);
+    window.removeEventListener("pageshow", onShow);
     clearTimeout(timer);
     es?.close();
     setState("closed");
@@ -86,7 +102,7 @@ function handle(qc: QueryClient, name: StreamName, data: unknown) {
     case "session.started":
     case "session.ended":
       void qc.invalidateQueries({ queryKey: ["sessions"] });
-      if (data && typeof data === "object" && "id" in data) void qc.invalidateQueries({ queryKey: ["session", (data as { id: string }).id] });
+      if (data && typeof data === "object" && typeof (data as AuditEvent).session === "string") void qc.invalidateQueries({ queryKey: ["session", (data as AuditEvent).session] });
       break;
     case "request.created":
     case "request.decided":
