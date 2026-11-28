@@ -1,0 +1,29 @@
+.player { border-radius: 12px; overflow: hidden; border: 1px solid var(--line); background: var(--term-bg); display: flex; flex-direction: column; }
+.screen { height: 440px; overflow: auto; position: relative; }
+.screen > div { height: auto; min-height: 100%; width: max-content; min-width: 100%; }
+.loading { display: grid; place-items: center; height: 100%; color: var(--term-dim); font-size: 13px; gap: 10px; }
+.ctrl { display: flex; align-items: center; gap: 10px; padding: 10px 14px 12px; background: color-mix(in oklab, var(--term-bg) 90%, var(--term-fg)); color: var(--term-fg); flex-wrap: wrap; }
+.pbtn { width: 34px; height: 34px; border-radius: 50%; border: 0; display: grid; place-items: center; background: var(--term-fg); color: var(--term-bg); cursor: pointer; flex: none; transition: transform .12s var(--ease); }
+.pbtn:active { transform: scale(.94); }
+.pbtn :global(.ic) { width: 15px; height: 15px; }
+.pbtn:focus-visible { outline-color: var(--term-accent); }
+.time { font: 400 12.5px/1 var(--mono); color: var(--term-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.time b { color: var(--term-fg); font-weight: 500; }
+.track { position: relative; flex: 1 1 260px; height: 30px; cursor: pointer; min-width: 0; touch-action: none; }
+.track:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 2px; border-radius: 4px; }
+.rail { position: absolute; left: 0; right: 0; top: 13px; height: 4px; border-radius: 2px; background: color-mix(in oklab, var(--term-fg) 18%, transparent); overflow: hidden; }
+.fill { position: absolute; inset: 0; background: var(--term-accent); transform-origin: left; transform: scaleX(0); }
+.head { position: absolute; top: 9px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; background: var(--term-fg); box-shadow: 0 0 0 3px color-mix(in oklab, var(--term-accent) 45%, transparent); left: 0; pointer-events: none; }
+.mk { position: absolute; top: 0; width: 18px; height: 12px; margin-left: -9px; border: 0; padding: 0; background: transparent; cursor: pointer; }
+.mk::after { content: ""; position: absolute; left: 6px; top: 1px; width: 6px; height: 6px; border-radius: 1px; transform: rotate(45deg); background: var(--c, var(--term-warn)); transition: transform .2s var(--ease); }
+.mk:hover::after, .mk:focus-visible::after { transform: rotate(45deg) scale(1.5); }
+.mk.hit::after { animation: mkhit .6s var(--ease); }
+@keyframes mkhit { 40% { transform: rotate(45deg) scale(1.9); } }
+.hitMk { position: absolute; bottom: 0; width: 2px; height: 8px; margin-left: -1px; background: var(--term-accent); border-radius: 1px; pointer-events: none; }
+.speed { display: inline-flex; gap: 2px; }
+.speed button, .tog { border: 0; height: 26px; padding: 0 8px; border-radius: 5px; background: transparent; color: var(--term-dim); font: 500 12px/1 var(--mono); cursor: pointer; }
+.speed button[aria-pressed="true"], .tog[aria-pressed="true"] { background: color-mix(in oklab, var(--term-fg) 14%, transparent); color: var(--term-fg); }
+.tog { font-family: var(--sans); }
+.err { padding: 24px; color: var(--term-fg); }
+.c0 { --c: var(--term-accent); } .c1 { --c: var(--h4); } .c2 { --c: var(--term-warn); } .c3 { --c: var(--h6); } .c4 { --c: var(--term-dim); } .c5 { --c: var(--term-err); } .c6 { --c: var(--term-ok); }
+@media (max-width: 640px) { .screen { height: 320px; } }

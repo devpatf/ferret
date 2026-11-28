@@ -1,7 +1,7 @@
 /// <reference types="vitest/config" />
 import { defineConfig, type PluginOption } from "vite";
 import react from "@vitejs/plugin-react";
-import { mockApi } from "./mock/plugin";
+import { mockApi } from "./mock/plugin.ts";
 
 const backend = "http://127.0.0.1:8080";
 

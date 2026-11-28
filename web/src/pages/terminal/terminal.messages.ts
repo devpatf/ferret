@@ -1,0 +1,38 @@
+import type { MessageModule } from "../../i18n";
+const m: MessageModule = {
+  en: {
+    "terminal.title": "Web terminal",
+    "terminal.lead": "Browser session through Ferret. Typing here goes to the target; the session is recorded like any SSH session.",
+    "terminal.pickLead": "Pick a target and a login to open a recorded shell in the browser.",
+    "terminal.back": "Back to targets",
+    "terminal.state.connecting": "connecting",
+    "terminal.state.open": "connected",
+    "terminal.state.closed": "disconnected",
+    "terminal.end": "End session",
+    "terminal.fullscreen": "Full screen",
+    "terminal.aria": "Terminal {id}",
+    "terminal.lost": "connection lost",
+    "terminal.endedTitle": "Session ended",
+    "terminal.endedBody": "Reason: {reason}. The recording has been sealed into the audit chain.",
+    "terminal.reconnect": "Connect again",
+    "terminal.openRecording": "Open recording",
+  },
+  de: {
+    "terminal.title": "Web-Terminal",
+    "terminal.lead": "Browser-Session über Ferret. Eingaben gehen an das Target; die Session wird wie jede SSH-Session aufgezeichnet.",
+    "terminal.pickLead": "Wählen Sie Target und Login, um eine aufgezeichnete Shell im Browser zu öffnen.",
+    "terminal.back": "Zurück zu den Targets",
+    "terminal.state.connecting": "verbinde",
+    "terminal.state.open": "verbunden",
+    "terminal.state.closed": "getrennt",
+    "terminal.end": "Session beenden",
+    "terminal.fullscreen": "Vollbild",
+    "terminal.aria": "Terminal {id}",
+    "terminal.lost": "Verbindung verloren",
+    "terminal.endedTitle": "Session beendet",
+    "terminal.endedBody": "Grund: {reason}. Die Aufzeichnung wurde in die Audit-Kette versiegelt.",
+    "terminal.reconnect": "Erneut verbinden",
+    "terminal.openRecording": "Aufzeichnung öffnen",
+  },
+};
+export default m;
