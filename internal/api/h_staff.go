@@ -31,10 +31,12 @@ const (
 	propUserPassword = "user.password:"
 	propGroupRoles   = "group.roles:"
 	propGroupMembers = "group.members:"
+	propUserDelete   = "user.delete:"
+	propGroupDelete  = "group.delete:"
 )
 
 func isPrivilegedProposal(key string) bool {
-	for _, p := range []string{propUserRoles, propUserPassword, propGroupRoles, propGroupMembers} {
+	for _, p := range []string{propUserRoles, propUserPassword, propGroupRoles, propGroupMembers, propUserDelete, propGroupDelete} {
 		if strings.HasPrefix(key, p) {
 			return true
 		}
@@ -384,6 +386,10 @@ func (s *Server) applyPrivilegedProposal(r *http.Request, p *store.Proposal, v p
 		return s.applyGroupMembers(r, strings.TrimPrefix(p.Key, propGroupMembers), nonNil(v.UserIDs), p)
 	case strings.HasPrefix(p.Key, propUserPassword):
 		return s.applyPassword(r, strings.TrimPrefix(p.Key, propUserPassword), v.PasswordHash, p)
+	case strings.HasPrefix(p.Key, propUserDelete):
+		return s.applyUserDelete(r, strings.TrimPrefix(p.Key, propUserDelete), p)
+	case strings.HasPrefix(p.Key, propGroupDelete):
+		return s.applyGroupDelete(r, strings.TrimPrefix(p.Key, propGroupDelete), p)
 	}
 	return badRequest("unknown proposal %q", p.Key)
 }

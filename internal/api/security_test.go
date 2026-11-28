@@ -361,6 +361,16 @@ func TestSecStaffViaGroups(t *testing.T) {
 	if _, granted, _ := h.st.UserProvenance(context.Background(), bob.ID); !contains(granted, mustUser(h, "alice").ID) || !contains(granted, dave.ID) {
 		t.Fatalf("provenance not recorded: %v", granted)
 	}
+	// removing oversight by deleting the staff group or the auditor account is gated as well
+	if r = alice.do("DELETE", "/api/v1/groups/auditors", nil); r.Code != 202 {
+		t.Fatalf("deleting a staff group: %d %s", r.Code, r.Body)
+	}
+	if r = alice.do("DELETE", "/api/v1/users/bob", nil); r.Code != 202 {
+		t.Fatalf("deleting an auditor: %d %s", r.Code, r.Body)
+	}
+	if roles, _ := h.st.UserRoles(context.Background(), bob.ID); !contains(roles, core.RoleAuditor) {
+		t.Fatal("auditor removed before approval")
+	}
 }
 
 // H2: an IdP role mapping that would yield admin and auditor grants neither.

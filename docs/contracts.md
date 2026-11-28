@@ -390,10 +390,13 @@ to `/login?error=…`) so that no SSO user can be provisioned before the first l
 **Privileged changes** (separation of duties, spec §9.7): granting or revoking `admin`/`auditor` – via
 PUT `/users/{id}/roles`, PUT `/groups/{id}/roles` (any staff role on a group, even without members) or
 PUT `/groups/{id}/members` (members gaining/losing a staff role through the group) – and resetting the
-password of another admin/auditor via PATCH `/users/{id}` `{password}`:
+password of another admin/auditor via PATCH `/users/{id}` `{password}`; deleting a staff account (DELETE
+`/users/{id}`) or a group carrying a staff role (DELETE `/groups/{id}`). Disabling a staff account stays
+immediate (protective) but is always high-severity and notified:
 - with `security.dual_control` on they are not applied but answer `202 {proposal, proposals:[proposal]}`
   (PATCH `/users/{id}` additionally returns `user`; its other fields are applied). Proposal keys:
-  `user.roles:<user id>`, `group.roles:<group id>`, `group.members:<group id>`, `user.password:<user id>`;
+  `user.roles:<user id>`, `group.roles:<group id>`, `group.members:<group id>`, `user.password:<user id>`,
+  `user.delete:<user id>`, `group.delete:<group id>`;
   `change` = `{before, after, subject: "roles of user bob", staff_changes: [{user_id, name, before, after}]}`
   (passwords redacted). Optional `?reason=` is stored with the proposal.
 - with dual control off they need a re-auth within 10 minutes (`403 reauth_required`; API tokens never

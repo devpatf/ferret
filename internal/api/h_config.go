@@ -673,16 +673,53 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, fmt.Errorf("%w: cannot delete the last administrator", auth.ErrConflict))
 		return
 	}
-	if err := s.emit(r, audit.Event{Type: audit.TUserChanged, Severity: audit.SevNotice, Subject: userSubject(u), Data: map[string]any{"action": "delete", "diff": Diff(userAudit(u), nil)}}); err != nil {
-		s.fail(w, r, err)
-		return
+	// deleting a staff account revokes its staff role: privileged (H2)
+	roles, _ := s.st.UserRoles(r.Context(), u.ID)
+	if admin, auditor := staffRoles(roles); admin || auditor {
+		p, err := s.gatePrivileged(r, propUserDelete+u.ID, "deletion of user "+u.Name, map[string]any{"before": nonNil(roles), "after": nil},
+			privValue{Affected: []string{u.ID}}, r.URL.Query().Get("reason"))
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if p != nil {
+			writeProposal(w, p, nil)
+			return
+		}
 	}
-	s.cutOff(r, u, "deleted")
-	if err := s.st.DeleteUser(r.Context(), u.ID); err != nil {
+	if err := s.applyUserDelete(r, u.ID, nil); err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) applyUserDelete(r *http.Request, userID string, p *store.Proposal) error {
+	u, err := s.st.GetUser(r.Context(), userID)
+	if err != nil {
+		return err
+	}
+	if s.lastAdmin(r, u) {
+		return fmt.Errorf("%w: cannot delete the last administrator", auth.ErrConflict)
+	}
+	roles, _ := s.st.UserRoles(r.Context(), u.ID)
+	admin, auditor := staffRoles(roles)
+	sev := audit.SevNotice
+	if admin || auditor {
+		sev = audit.SevHigh
+	}
+	if err := s.emit(r, audit.Event{Type: audit.TUserChanged, Severity: sev, Subject: userSubject(u),
+		Data: proposalData(map[string]any{"action": "delete", "diff": Diff(userAudit(u), nil), "roles": nonNil(roles)}, p)}); err != nil {
+		return err
+	}
+	s.cutOff(r, u, "deleted")
+	if err := s.st.DeleteUser(r.Context(), u.ID); err != nil {
+		return err
+	}
+	if admin || auditor {
+		s.notifyStaffChange(r, "staff account "+u.Name+" (deleted)", []staffDelta{{UserID: u.ID, Name: u.Name, Before: roles, After: []string{}}}, p)
+	}
+	return nil
 }
 
 func (s *Server) setUserRoles(w http.ResponseWriter, r *http.Request) {
@@ -773,7 +810,13 @@ func (s *Server) disableUser(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.userView(r, u))
 		return
 	}
-	if err := s.emit(r, audit.Event{Type: audit.TUserChanged, Severity: audit.SevNotice, Subject: userSubject(u), Data: map[string]any{"action": "disable"}}); err != nil {
+	roles, _ := s.st.UserRoles(r.Context(), u.ID)
+	admin, auditor := staffRoles(roles)
+	sev := audit.SevNotice
+	if admin || auditor {
+		sev = audit.SevHigh // disabling is protective and therefore not gated, but always reported
+	}
+	if err := s.emit(r, audit.Event{Type: audit.TUserChanged, Severity: sev, Subject: userSubject(u), Data: map[string]any{"action": "disable", "roles": nonNil(roles)}}); err != nil {
 		s.fail(w, r, err)
 		return
 	}
@@ -783,6 +826,9 @@ func (s *Server) disableUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cutOff(r, u, "disabled")
+	if admin || auditor {
+		s.notifyAuditors(r, audit.TUserChanged, "Staff account disabled", fmt.Sprintf("%s disabled the account %s (%v).", pr(r).id.UserName, u.Name, roles))
+	}
 	writeJSON(w, http.StatusOK, s.userView(r, u))
 }
 
@@ -947,15 +993,58 @@ func (s *Server) deleteGroup(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, conflictMsg(err))
 		return
 	}
-	if err := s.emit(r, audit.Event{Type: audit.TConfigChanged, Severity: audit.SevNotice, Subject: &audit.Subject{Kind: "group", ID: g.ID, Name: g.Name}, Data: map[string]any{"action": "delete"}}); err != nil {
-		s.fail(w, r, err)
-		return
+	// deleting a group that carries a staff role revokes it from its members: privileged (H2)
+	roles, _ := s.st.SubjectRoles(r.Context(), "group", g.ID)
+	if admin, auditor := staffRoles(roles); admin || auditor {
+		members, _ := s.st.GroupMembers(r.Context(), g.ID)
+		ds, err := s.staffDeltas(r.Context(), members, &roleChange{groupMembers: map[string][]string{g.ID: {}}})
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		p, err := s.gatePrivileged(r, propGroupDelete+g.ID, "deletion of group "+g.Name,
+			map[string]any{"before": nonNil(roles), "after": nil, "staff_changes": ds}, privValue{Affected: deltaIDs(ds)}, r.URL.Query().Get("reason"))
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if p != nil {
+			writeProposal(w, p, nil)
+			return
+		}
 	}
-	if err := s.st.DeleteGroup(r.Context(), g.ID); err != nil {
+	if err := s.applyGroupDelete(r, g.ID, nil); err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) applyGroupDelete(r *http.Request, groupID string, p *store.Proposal) error {
+	ctx := r.Context()
+	g, err := s.st.GetGroup(ctx, groupID)
+	if err != nil {
+		return err
+	}
+	members, _ := s.st.GroupMembers(ctx, groupID)
+	ds, err := s.staffDeltas(ctx, members, &roleChange{groupMembers: map[string][]string{groupID: {}}})
+	if err != nil {
+		return err
+	}
+	sev := audit.SevNotice
+	if len(ds) > 0 {
+		sev = audit.SevHigh
+	}
+	if err := s.emit(r, audit.Event{Type: audit.TConfigChanged, Severity: sev, Subject: &audit.Subject{Kind: "group", ID: g.ID, Name: g.Name}, Data: proposalData(map[string]any{"action": "delete"}, p)}); err != nil {
+		return err
+	}
+	if err := s.st.DeleteGroup(ctx, g.ID); err != nil {
+		return err
+	}
+	if len(ds) > 0 {
+		s.notifyStaffChange(r, "group "+g.Name+" (deleted)", ds, p)
+	}
+	return nil
 }
 
 func (s *Server) setGroupMembers(w http.ResponseWriter, r *http.Request) {
