@@ -21,7 +21,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["mock/**/*.ts", "vite.config.ts"],
+    files: ["mock/**/*.ts", "e2e/**/*.ts", "vite.config.ts"],
     languageOptions: { globals: { ...globals.node } },
   },
 );
