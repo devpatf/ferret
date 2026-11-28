@@ -67,7 +67,7 @@ export function Shell() {
 }
 
 function Sidebar({ open, mobile, integrityState }: { open: boolean; mobile: boolean; integrityState: "ok" | "warn" | "err" }) {
-  const { staff, admin, approver, me } = useSession();
+  const { staff, admin, auditor, approver, me } = useSession();
   const t = useT();
   const system = useQuery(q.system());
   const inbox = useQuery({ ...q.inbox("pending"), enabled: approver });
@@ -90,7 +90,7 @@ function Sidebar({ open, mobile, integrityState }: { open: boolean; mobile: bool
           <>
             <div className="label">{t("nav.oversight")}</div>
             <NavItem to="/sessions" icon="rec" label={t("nav.sessions")} count={liveN ? t("nav.live", { n: liveN }) : undefined} />
-            <NavItem to="/audit" icon="list" label={t("nav.audit")} />
+            {auditor && <NavItem to="/audit" icon="list" label={t("nav.audit")} />}
             <NavItem to="/integrity" icon="link" label={t("nav.integrity")} state={<Dot tone={integrityState} label={t(`nav.integrity.${integrityState}`)} />} />
           </>
         )}
@@ -106,6 +106,7 @@ function Sidebar({ open, mobile, integrityState }: { open: boolean; mobile: bool
             <NavItem to="/settings" icon="gear" label={t("nav.settings")} />
           </>
         )}
+        {!admin && auditor && <NavItem to="/settings" icon="gear" label={t("nav.settings")} />}
       </nav>
       <div className={s.sideFoot}>
         <span>

@@ -10,6 +10,7 @@
 .srowMeta { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 .inline { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
 .inline > * { flex: 0 1 220px; }
+.inline > .wide { flex: 0 1 380px; }
 .sinkRow { display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 12px; align-items: center; padding: 12px 16px; border-top: 1px solid var(--line); }
 .sinkRow:first-child { border-top: 0; }
 .sinkRow b { font-weight: 600; }

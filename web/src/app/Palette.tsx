@@ -23,7 +23,7 @@ interface Item {
 export function Palette({ onClose }: { onClose: () => void }) {
   const t = useT();
   const nav = useNavigate();
-  const { staff, admin } = useSession();
+  const { staff, admin, auditor } = useSession();
   const [query, setQuery] = useState("");
   const [sel, setSel] = useState(0);
   const input = useRef<HTMLInputElement>(null);
@@ -47,7 +47,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
     const out: Item[] = [];
     const qq = query.trim().toLowerCase();
     const seqMatch = /^#?\s*(\d[\d\s\u202f]*)$/.exec(query.trim());
-    if (staff && seqMatch) {
+    if (auditor && seqMatch) {
       const n = Number((seqMatch[1] ?? "").replace(/[\s\u202f]/g, ""));
       if (n > 0) out.push({ id: "seq", group: t("palette.events"), icon: "list", label: t("palette.openEvent", { seq: sep(n) }), text: String(n), run: go(`/audit/${n}`) });
     }
@@ -56,7 +56,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
       ["/requests", "inbox", t("nav.requests"), true],
       ["/profile", "key", t("shell.profile"), true],
       ["/sessions", "rec", t("nav.sessions"), staff],
-      ["/audit", "list", t("nav.audit"), staff],
+      ["/audit", "list", t("nav.audit"), auditor],
       ["/integrity", "link", t("nav.integrity"), staff],
       ["/config/targets", "layers", t("nav.cfgTargets"), admin],
       ["/config/users", "user", t("nav.users"), admin],
@@ -65,7 +65,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
       ["/config/policies", "rules", t("nav.policies"), admin],
       ["/config/policies?simulate=1", "sim", t("palette.simulate"), admin],
       ["/config/tickets", "ticket", t("nav.tickets"), admin],
-      ["/settings", "gear", t("nav.settings"), admin],
+      ["/settings", "gear", t("nav.settings"), staff],
     ];
     for (const [path, icon, label, ok] of actions)
       if (ok) out.push({ id: "a" + path, group: t("palette.actions"), icon, label, text: label, run: go(path) });

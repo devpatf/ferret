@@ -4,3 +4,4 @@ dist/
 *.tsbuildinfo
 coverage/
 .vite/
+e2e/shots/

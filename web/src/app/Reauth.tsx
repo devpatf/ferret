@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, isApiError, onPendingDualControl, onReauthRequired, setCsrfToken } from "../api/client";
 import { q, V1, keys } from "../api/queries";
-import type { Me } from "../api/types";
+import type { FlowOptions, Me } from "../api/types";
 import { useT, translate } from "../i18n";
 import { Button, Dialog, LabeledInput, Notice, toast } from "../ui";
 import { getAssertion, webauthnSupported } from "../lib/webauthn";
@@ -66,7 +66,7 @@ function ReauthDialog({ onDone }: { onDone: (ok: boolean) => void }) {
     setBusy("pw");
     setErr("");
     try {
-      finish(await api.post<Me>(`${V1}/auth/reauth`, { password, totp: totp || undefined }, { reauth: false }));
+      finish(await api.post<Me>(`${V1}/auth/reauth`, { password, totp: totp || undefined }, { reauth: false, authRedirect: false }));
     } catch (x) {
       setErr(isApiError(x) ? x.message : t("common.error"));
     } finally {
@@ -78,9 +78,10 @@ function ReauthDialog({ onDone }: { onDone: (ok: boolean) => void }) {
     setBusy("pk");
     setErr("");
     try {
-      const begin = await api.post<Record<string, unknown> & { flow_id: string }>(`${V1}/auth/passkey/begin`, {}, { reauth: false });
+      // assertion for the logged-in user's own credentials (the usernameless passkey login flow is separate)
+      const begin = await api.post<FlowOptions>(`${V1}/auth/webauthn/begin`, {}, { reauth: false });
       const credential = await getAssertion(begin);
-      finish(await api.post<Me>(`${V1}/auth/reauth`, { webauthn: { flow_id: begin.flow_id, credential } }, { reauth: false }));
+      finish(await api.post<Me>(`${V1}/auth/reauth`, { webauthn: { flow_id: begin.flow_id, credential } }, { reauth: false, authRedirect: false }));
     } catch (x) {
       setErr(isApiError(x) ? x.message : t("reauth.passkeyFailed"));
     } finally {

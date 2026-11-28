@@ -5,7 +5,7 @@ import { usePageTitle } from "../../app/title";
 import { useSession } from "../../app/session";
 import { api, isApiError, isProposal } from "../../api/client";
 import { q, V1 } from "../../api/queries";
-import type { NtfyConfig, Proposal, SettingsMap, SinkConfig, WebhookConfig } from "../../api/types";
+import type { NtfyConfig, Proposal, ProposalAccepted, SettingsMap, SinkConfig, WebhookConfig } from "../../api/types";
 import { useT, type TFunc } from "../../i18n";
 import { Badge, Button, Card, CardBody, CardHeader, CommandChip, Dialog, Empty, Field, Icon, LabeledInput, Notice, PageHeader, Select, SkeletonRows, Switch, Textarea, Who, toast } from "../../ui";
 import { relative, when } from "../../lib/fmt";
@@ -22,15 +22,12 @@ const GATED: Record<string, Gate> = {
 
 const SECURITY = ["security.sso_only", "security.dual_control", "security.admins_view_recordings", "security.require_same_ip", "security.browser_login"] as const;
 
-function proposer(p: Proposal): string {
-  return typeof p.proposed_by === "string" ? p.proposed_by : p.proposed_by?.name ?? p.proposed_by?.id ?? "?";
-}
 
 function useSettingMutation() {
   const qc = useQueryClient();
   const t = useT();
   return useMutation({
-    mutationFn: (patch: SettingsMap) => api.patch<SettingsMap | { proposal: Proposal }>(`${V1}/settings`, patch),
+    mutationFn: (patch: SettingsMap) => api.patch<SettingsMap | ProposalAccepted>(`${V1}/settings`, patch),
     onSuccess: (r) => {
       void qc.invalidateQueries({ queryKey: ["settings"] });
       void qc.invalidateQueries({ queryKey: ["dual-control"] });
@@ -43,9 +40,18 @@ function useSettingMutation() {
 export default function Settings() {
   const t = useT();
   usePageTitle(t("nav.settings"));
-  const settings = useQuery(q.settings());
+  const { admin } = useSession();
+  const settings = useQuery({ ...q.settings(), enabled: admin });
   const proposals = useQuery(q.dualControl());
-  const pending = useMemo(() => new Map((proposals.data ?? []).filter((p) => (p.status ?? "pending") === "pending").map((p) => [p.key, p])), [proposals.data]);
+  const pending = useMemo(() => new Map((proposals.data ?? []).filter((p) => p.status === "pending").map((p) => [p.key, p])), [proposals.data]);
+  if (!admin)
+    // auditors decide dual-control proposals (the second pair of eyes) but change nothing else
+    return (
+      <>
+        <PageHeader title={t("nav.settings")} description={t("settings.leadAuditor")} />
+        <DualControl proposals={proposals.data ?? []} loading={proposals.isPending} t={t} />
+      </>
+    );
   const toc: [string, string][] = [
     ["security", t("settings.security")],
     ["dual", t("settings.dual")],
@@ -105,7 +111,7 @@ function Section({ id, title, sub, children, actions }: { id: string; title: Rea
 function PendingBadge({ p, t }: { p?: Proposal; t: TFunc }) {
   if (!p) return null;
   return (
-    <Badge tone="warn" icon="users" title={t("settings.pendingBy", { user: proposer(p) })}>
+    <Badge tone="warn" icon="users" title={t("settings.pendingBy", { user: p.proposer_name })}>
       {t("settings.pending")}
     </Badge>
   );
@@ -176,11 +182,12 @@ function Retention({ st, pending, t }: { st: SettingsMap; pending: Map<string, P
   );
 }
 
-const SINK_FIELDS: Record<string, { key: string; secret?: boolean; type?: "bool" | "number" | "select"; options?: string[] }[]> = {
-  syslog: [{ key: "address" }, { key: "tls", type: "bool" }, { key: "facility" }],
-  webhook: [{ key: "url" }, { key: "secret", secret: true }],
-  file: [{ key: "path" }],
-  s3: [{ key: "bucket" }, { key: "region" }, { key: "endpoint" }, { key: "prefix" }, { key: "object_lock", type: "select", options: ["compliance", "governance", "none"] }, { key: "retention_days", type: "number" }, { key: "access_key_id" }, { key: "secret_access_key", secret: true }],
+/** Sink options per kind (docs/audit-format.md §6); secret fields are stored as "<field>_enc". */
+const SINK_FIELDS: Record<string, { key: string; secret?: boolean; type?: "bool" | "number" | "select" | "pem"; options?: string[] }[]> = {
+  syslog: [{ key: "address" }, { key: "server_name" }, { key: "ca_pem", type: "pem" }, { key: "client_cert_pem", type: "pem" }, { key: "client_key_pem", secret: true }, { key: "hostname" }, { key: "app_name" }, { key: "facility", type: "number" }],
+  webhook: [{ key: "url" }, { key: "secret", secret: true }, { key: "ca_pem", type: "pem" }],
+  file: [{ key: "path" }, { key: "heartbeat", type: "bool" }],
+  s3: [{ key: "endpoint" }, { key: "region" }, { key: "bucket" }, { key: "prefix" }, { key: "access_key" }, { key: "secret_key", secret: true }, { key: "mode", type: "select", options: ["COMPLIANCE", "GOVERNANCE"] }, { key: "retention_days", type: "number" }, { key: "segment_seconds", type: "number" }, { key: "insecure", type: "bool" }, { key: "heartbeat", type: "bool" }],
 };
 
 function Sinks({ pending, t }: { pending?: Proposal; t: TFunc }) {
@@ -190,7 +197,7 @@ function Sinks({ pending, t }: { pending?: Proposal; t: TFunc }) {
   const [edit, setEdit] = useState<{ i: number; sink: SinkConfig } | null>(null);
   const list = draft ?? sinks.data ?? [];
   const save = useMutation({
-    mutationFn: () => api.put<SinkConfig[] | { proposal: Proposal }>(`${V1}/audit/sinks`, list),
+    mutationFn: () => api.put<SinkConfig[] | ProposalAccepted>(`${V1}/audit/sinks`, list),
     onSuccess: (r) => {
       setDraft(null);
       void qc.invalidateQueries({ queryKey: ["sinks-config"] });
@@ -323,6 +330,10 @@ function SinkDialog({ sink, isNew, t, onClose, onSave, onRemove }: { sink: SinkC
               {f.options!.map((o) => <option key={o}>{o}</option>)}
             </Select>
           </Field>
+        ) : f.type === "pem" ? (
+          <Field key={f.key} label={f.key} htmlFor={`sk-${f.key}`}>
+            <Textarea id={`sk-${f.key}`} mono rows={3} value={String(x.options[f.key] ?? "")} onChange={(e) => opt(f.key, e.target.value || undefined)} placeholder="-----BEGIN CERTIFICATE-----" spellCheck={false} />
+          </Field>
         ) : f.secret ? (
           <LabeledInput
             key={f.key}
@@ -334,7 +345,7 @@ function SinkDialog({ sink, isNew, t, onClose, onSave, onRemove }: { sink: SinkC
             hint={x.options[`${f.key}_enc`] ? t("settings.secretStored") : t("cfgTargets.secretHint")}
           />
         ) : (
-          <LabeledInput key={f.key} label={f.key} mono type={f.type === "number" ? "number" : "text"} value={String(x.options[f.key] ?? "")} onChange={(e) => opt(f.key, f.type === "number" ? Number(e.target.value) : e.target.value)} />
+          <LabeledInput key={f.key} label={f.key} mono type={f.type === "number" ? "number" : "text"} value={String(x.options[f.key] ?? "")} onChange={(e) => opt(f.key, e.target.value === "" ? undefined : f.type === "number" ? Number(e.target.value) : e.target.value)} />
         ),
       )}
     </Dialog>
@@ -348,7 +359,7 @@ function Tsa({ st, t }: { st: SettingsMap; t: TFunc }) {
     <Section id="tsa" title={t("settings.tsa")} sub={t("settings.tsaSub")}>
       <CardBody>
         <div className={s.inline}>
-          <LabeledInput label="audit.tsa_url" mono value={v} onChange={(e) => setV(e.target.value)} placeholder="https://tsa.example.com" style={{ minWidth: 320 }} />
+          <LabeledInput label="audit.tsa_url" mono value={v} onChange={(e) => setV(e.target.value)} placeholder="https://tsa.example.com" className={s.wide} />
           <div>
             <Button variant="primary" disabled={v === (st["audit.tsa_url"] ?? "")} busy={m.isPending} onClick={() => m.mutate({ "audit.tsa_url": v })}>
               {t("common.save")}
@@ -360,6 +371,9 @@ function Tsa({ st, t }: { st: SettingsMap; t: TFunc }) {
     </Section>
   );
 }
+
+/** Write form of a stored webhook: no "secret" field, so the server keeps the stored secret. */
+const hookOut = (h: WebhookConfig): WebhookConfig => ({ id: h.id, url: h.url, events: h.events });
 
 const NOTIFY_EVENTS = ["auth.breakglass", "audit.verify.result", "audit.sink.lag", "request.created", "hostkey.mismatch", "auth.approval", "dualcontrol"];
 
@@ -383,7 +397,7 @@ function Notify({ st, t }: { st: SettingsMap; t: TFunc }) {
                   <code>{h.url}</code>
                   <div className="small subtle">{h.events.join(", ")}</div>
                 </div>
-                <Button size="sm" variant="ghost" icon="trash" aria-label={t("common.remove")} onClick={() => m.mutate({ "notify.webhooks": hooks.filter((x) => x.id !== h.id) })} />
+                <Button size="sm" variant="ghost" icon="trash" aria-label={t("common.remove")} onClick={() => m.mutate({ "notify.webhooks": hooks.filter((x) => x.id !== h.id).map(hookOut) })} />
               </div>
             ))}
           </div>
@@ -394,16 +408,16 @@ function Notify({ st, t }: { st: SettingsMap; t: TFunc }) {
           <div className={s.inline}>
             <LabeledInput label="URL" mono value={n.url} onChange={(e) => setN((o) => ({ ...o, url: e.target.value }))} placeholder="https://ntfy.example.com" />
             <LabeledInput label={t("settings.topic")} mono value={n.topic} onChange={(e) => setN((o) => ({ ...o, topic: e.target.value }))} placeholder="ferret-alerts" />
-            <LabeledInput label={t("settings.token")} type="password" autoComplete="new-password" value={token} onChange={(e) => setToken(e.target.value)} hint={ntfy?.token_enc ? t("settings.secretStored") : undefined} />
+            <LabeledInput label={t("settings.token")} type="password" autoComplete="new-password" value={token} onChange={(e) => setToken(e.target.value)} hint={ntfy?.token_set ? t("settings.secretStored") : undefined} />
             <div>
-              <Button variant="primary" busy={m.isPending} onClick={() => m.mutate({ "notify.ntfy": n.url ? { url: n.url, topic: n.topic, ...(token ? { token } : { token_enc: ntfy?.token_enc }) } : null })}>
+              <Button variant="primary" busy={m.isPending} onClick={() => m.mutate({ "notify.ntfy": n.url ? { url: n.url, topic: n.topic, ...(token ? { token } : {}) } : null })}>
                 {t("common.save")}
               </Button>
             </div>
           </div>
         </div>
       </CardBody>
-      {addHook && <HookDialog t={t} onClose={() => setAddHook(false)} onSave={(h) => m.mutate({ "notify.webhooks": [...hooks, h] }, { onSuccess: () => setAddHook(false) })} />}
+      {addHook && <HookDialog t={t} onClose={() => setAddHook(false)} onSave={(h) => m.mutate({ "notify.webhooks": [...hooks.map(hookOut), h] }, { onSuccess: () => setAddHook(false) })} />}
     </Section>
   );
 }
@@ -547,7 +561,7 @@ function DualControl({ proposals, loading, t }: { proposals: Proposal[]; loading
     },
     onError: (e) => toast(isApiError(e) ? e.message : t("common.error"), { icon: "x", tone: "err" }),
   });
-  const open = proposals.filter((p) => (p.status ?? "pending") === "pending");
+  const open = proposals.filter((p) => p.status === "pending");
   const fmt = (v: unknown) => (typeof v === "object" ? JSON.stringify(v).slice(0, 80) : String(v));
   return (
     <Section id="dual" title={t("settings.dual")} sub={t("settings.dualSub")}>
@@ -562,7 +576,7 @@ function DualControl({ proposals, loading, t }: { proposals: Proposal[]; loading
       ) : (
         <div>
           {open.map((p) => {
-            const mine = proposer(p) === me.user.name || (typeof p.proposed_by === "object" && p.proposed_by?.id === me.user.id);
+            const mine = p.proposer_id === me.user.id;
             return (
               <div key={p.id} className={s.prop}>
                 <div>
@@ -571,12 +585,12 @@ function DualControl({ proposals, loading, t }: { proposals: Proposal[]; loading
                     <Badge tone="warn" icon="users">{t("settings.pending")}</Badge>
                   </div>
                   <div className={s.diff}>
-                    <span className={s.before}>{fmt(p.before)}</span>
+                    <span className={s.before}>{fmt(p.change?.before)}</span>
                     <Icon name="arrow" className="subtle" />
-                    <span className={s.after}>{fmt(p.after)}</span>
+                    <span className={s.after}>{fmt(p.change?.after)}</span>
                   </div>
                   <div className="small muted row" style={{ marginTop: 6 }}>
-                    <Who name={proposer(p)} /> · {p.created_at ? `${when(p.created_at)} · ${relative(p.created_at)}` : ""}
+                    <Who name={p.proposer_name} /> · {when(p.created_at)} · {relative(p.created_at)} · {t("settings.expires", { time: relative(p.expires_at) })}
                     {p.reason && <> · “{p.reason}”</>}
                   </div>
                 </div>

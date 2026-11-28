@@ -116,6 +116,7 @@ function TargetDrawer({ target, onClose }: { target: Target | null; onClose: () 
 
   const save = useMutation({
     mutationFn: () => {
+      // without "secret" the server keeps the stored key or password
       const body = { ...form, tags: listToTags(tags), port: Number(form.port) || 22, secret: secret || undefined };
       return isNew ? api.post<Target>(`${V1}/targets`, body) : api.put<Target>(`${V1}/targets/${target!.id}`, body);
     },
@@ -223,11 +224,11 @@ function TargetDrawer({ target, onClose }: { target: Target | null; onClose: () 
             </Select>
           </Field>
           {form.auth === "key" && (
-            <Field label={t("cfgTargets.privateKey")} hint={isNew ? t("cfgTargets.secretHint") : t("cfgTargets.secretKeep")} htmlFor="tg-sec">
+            <Field label={t("cfgTargets.privateKey")} hint={isNew || !target?.secret_set ? t("cfgTargets.secretHint") : t("cfgTargets.secretKeep")} htmlFor="tg-sec">
               <Textarea id="tg-sec" mono value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" autoComplete="off" spellCheck={false} />
             </Field>
           )}
-          {form.auth === "password" && <LabeledInput label={t("cfgTargets.password")} type="password" value={secret} onChange={(e) => setSecret(e.target.value)} hint={isNew ? t("cfgTargets.secretHint") : t("cfgTargets.secretKeep")} autoComplete="new-password" />}
+          {form.auth === "password" && <LabeledInput label={t("cfgTargets.password")} type="password" value={secret} onChange={(e) => setSecret(e.target.value)} hint={isNew || !target?.secret_set ? t("cfgTargets.secretHint") : t("cfgTargets.secretKeep")} autoComplete="new-password" />}
           <Field label={t("cfgTargets.hostCaField")} hint={t("cfgTargets.hostCaHint")} htmlFor="tg-hca">
             <Input id="tg-hca" mono value={form.host_ca ?? ""} onChange={(e) => set("host_ca", e.target.value)} placeholder="ssh-ed25519 AAAA… host-ca" />
           </Field>

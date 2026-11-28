@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { useSearchParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import s from "./profile.module.css";
 import { QrCode } from "./QrCode";
@@ -8,7 +7,7 @@ import { useSession } from "../../app/session";
 import { methodLabel } from "../../app/Shell";
 import { api, isApiError, saveResponse } from "../../api/client";
 import { keys, q, V1 } from "../../api/queries";
-import type { ApiToken, SSHKey } from "../../api/types";
+import type { ApiToken, FlowOptions, SSHKey, TotpEnrollment } from "../../api/types";
 import { useT, type TFunc } from "../../i18n";
 import { Avatar, Badge, Button, Card, CardBody, CardHeader, Checkbox, CommandChip, Dialog, Empty, Field, FingerprintChip, Icon, Kv, LabeledInput, Notice, PageHeader, Select, SkeletonRows, Tag, Textarea, toast } from "../../ui";
 import { relative, when } from "../../lib/fmt";
@@ -18,7 +17,6 @@ export default function Profile() {
   const t = useT();
   usePageTitle(t("shell.profile"));
   const { me, role } = useSession();
-  const [params] = useSearchParams();
   const system = useQuery(q.system());
   return (
     <>
@@ -31,13 +29,6 @@ export default function Profile() {
           </Button>
         }
       />
-      {params.get("setup") && me.mfa.passkeys === 0 && !me.mfa.totp && (
-        <div style={{ marginBottom: 16 }}>
-          <Notice tone="warn" icon="shield" title={t("profile.setupMfaTitle")}>
-            {t("profile.setupMfaBody")}
-          </Notice>
-        </div>
-      )}
       <div className={s.grid}>
         <Card>
           <CardHeader title={t("profile.account")}>
@@ -168,6 +159,7 @@ function AddKey({ t, onClose }: { t: TFunc; onClose: () => void }) {
 function Mfa({ t }: { t: TFunc }) {
   const qc = useQueryClient();
   const list = useQuery(q.mfa());
+  const system = useQuery(q.system());
   const [totp, setTotp] = useState(false);
   const [pk, setPk] = useState(false);
   const del = useMutation({
@@ -182,7 +174,7 @@ function Mfa({ t }: { t: TFunc }) {
     <Card className={s.full}>
       <CardHeader title={t("profile.mfa")}>
         <span className="row">
-          {webauthnSupported() && <Button size="sm" icon="passkey" onClick={() => setPk(true)}>{t("profile.addPasskey")}</Button>}
+          {system.data?.passkey_login && webauthnSupported() && <Button size="sm" icon="passkey" onClick={() => setPk(true)}>{t("profile.addPasskey")}</Button>}
           <Button size="sm" icon="qr" onClick={() => setTotp(true)}>{t("profile.addTotp")}</Button>
         </span>
       </CardHeader>
@@ -216,12 +208,12 @@ function Mfa({ t }: { t: TFunc }) {
 
 function TotpDialog({ t, onClose }: { t: TFunc; onClose: () => void }) {
   const qc = useQueryClient();
-  const begin = useQuery({ queryKey: ["totp-begin"], queryFn: () => api.post<{ secret: string; otpauth_url: string; enroll_id: string }>(`${V1}/me/mfa/totp/begin`), staleTime: Infinity, gcTime: 0, retry: false });
+  const begin = useQuery({ queryKey: ["totp-begin"], queryFn: () => api.post<TotpEnrollment>(`${V1}/me/mfa/totp/begin`), staleTime: Infinity, gcTime: 0, retry: false });
   const [code, setCode] = useState("");
   const finish = useMutation({
-    mutationFn: () => api.post(`${V1}/me/mfa/totp/finish`, { enroll_id: begin.data!.enroll_id, code }),
+    // a wrong code is a 401 for this request only, not an expired session
+    mutationFn: () => api.post(`${V1}/me/mfa/totp/finish`, { enroll_id: begin.data!.enroll_id, code }, { authRedirect: false }),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ["me"] });
       void qc.invalidateQueries({ queryKey: keys.me });
       toast(t("profile.totpAdded"), { icon: "shield" });
       onClose();
@@ -240,7 +232,7 @@ function TotpDialog({ t, onClose }: { t: TFunc; onClose: () => void }) {
       }
     >
       {begin.isError && <Notice tone="err">{isApiError(begin.error) ? begin.error.message : t("common.error")}</Notice>}
-      {finish.isError && <Notice tone="err">{isApiError(finish.error) ? finish.error.message : t("profile.wrongCode")}</Notice>}
+      {finish.isError && <Notice tone="err">{isApiError(finish.error, "unauthorized") || !isApiError(finish.error) ? t("profile.wrongCode") : finish.error.message}</Notice>}
       {begin.data ? (
         <div className={s.totp}>
           <QrCode value={begin.data.otpauth_url} label={t("profile.qrLabel")} />
@@ -265,9 +257,9 @@ function PasskeyDialog({ t, onClose }: { t: TFunc; onClose: () => void }) {
   const [name, setName] = useState("");
   const m = useMutation({
     mutationFn: async () => {
-      const begin = await api.post<Record<string, unknown> & { flow_id: string }>(`${V1}/me/mfa/webauthn/begin`);
+      const begin = await api.post<FlowOptions>(`${V1}/me/mfa/webauthn/begin`);
       const credential = await createCredential(begin);
-      await api.post(`${V1}/me/mfa/webauthn/finish`, { flow_id: begin.flow_id, name, credential });
+      await api.post(`${V1}/me/mfa/webauthn/finish`, { flow_id: begin.flow_id, name, credential }, { authRedirect: false });
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["me"] });
@@ -293,7 +285,8 @@ function PasskeyDialog({ t, onClose }: { t: TFunc; onClose: () => void }) {
   );
 }
 
-const SCOPES = ["read", "targets:write", "policies:write", "users:write", "audit:read", "audit:export", "cli"];
+/** internal/api Scopes */
+const SCOPES = ["read", "targets:write", "policies:write", "users:write", "audit:read", "audit:export", "requests:decide", "cli"];
 
 function Tokens({ t }: { t: TFunc }) {
   const qc = useQueryClient();
@@ -349,7 +342,7 @@ function NewToken({ t, onClose }: { t: TFunc; onClose: () => void }) {
   const [secret, setSecret] = useState<string | null>(null);
   const [ack, setAck] = useState(false);
   const m = useMutation({
-    mutationFn: () => api.post<{ token: ApiToken; secret: string }>(`${V1}/me/tokens`, { name, scopes, expires_in: expires || undefined }),
+    mutationFn: () => api.post<{ token: ApiToken; secret: string }>(`${V1}/me/tokens`, { name, scopes, expires_in: expires }),
     onSuccess: (r) => {
       setSecret(r.secret);
       void qc.invalidateQueries({ queryKey: ["me", "tokens"] });
@@ -392,7 +385,6 @@ function NewToken({ t, onClose }: { t: TFunc; onClose: () => void }) {
           <option value="720h">{t("profile.days", { n: 30 })}</option>
           <option value="2160h">{t("profile.days", { n: 90 })}</option>
           <option value="8760h">{t("profile.days", { n: 365 })}</option>
-          <option value="">{t("common.never")}</option>
         </Select>
       </Field>
     </Dialog>

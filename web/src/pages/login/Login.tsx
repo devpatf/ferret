@@ -6,7 +6,7 @@ import btn from "../../ui/controls.module.css";
 import { StandalonePage, hostOf, safeReturn } from "../../app/Standalone";
 import { api, isApiError, setCsrfToken } from "../../api/client";
 import { keys, q, V1 } from "../../api/queries";
-import type { Me, MfaRequired } from "../../api/types";
+import type { FlowOptions, Me, MfaRequired } from "../../api/types";
 import { useT } from "../../i18n";
 import { Button, Icon, LabeledInput, Links, Logo, Notice, Skeleton, cx, toast } from "../../ui";
 import { getAssertion, webauthnSupported } from "../../lib/webauthn";
@@ -50,9 +50,9 @@ export default function Login() {
     setBusy("passkey");
     setErr("");
     try {
-      const begin = await api.post<Record<string, unknown> & { flow_id: string }>(`${V1}/auth/passkey/begin`, {});
+      const begin = await api.post<FlowOptions>(`${V1}/auth/passkey/begin`, {});
       const credential = await getAssertion(begin);
-      done(await api.post<Me>(`${V1}/auth/passkey/finish`, { flow_id: begin.flow_id, credential }));
+      done(await api.post<Me>(`${V1}/auth/passkey/finish`, { flow_id: begin.flow_id, credential }, { authRedirect: false }));
     } catch (e) {
       fail(e);
       setBusy("");
@@ -65,7 +65,7 @@ export default function Login() {
     setErr("");
     if ((system.data?.providers.length ?? 0) > 0) toast(t("login.breakglassToast"), { icon: "shield", ms: 4000 });
     try {
-      const r = await api.post<Me | MfaRequired>(`${V1}/auth/login`, { username, password });
+      const r = await api.post<Me | MfaRequired>(`${V1}/auth/login`, { username, password }, { authRedirect: false });
       if ("mfa_required" in r && r.mfa_required) {
         setMfa(r);
         setBusy("");
@@ -82,7 +82,7 @@ export default function Login() {
     setBusy("mfa");
     setErr("");
     try {
-      done(await api.post<Me>(`${V1}/auth/mfa`, { mfa_token: mfa.mfa_token, totp: code }));
+      done(await api.post<Me>(`${V1}/auth/mfa`, { mfa_token: mfa.mfa_token, totp: code }, { authRedirect: false }));
     } catch (x) {
       fail(x);
       setBusy("");
@@ -90,13 +90,13 @@ export default function Login() {
   };
 
   const mfaPasskey = async () => {
-    if (!mfa) return;
+    if (!mfa?.webauthn) return;
     setBusy("mfa-pk");
     setErr("");
     try {
-      const begin = await api.post<Record<string, unknown> & { flow_id: string }>(`${V1}/auth/passkey/begin`, { mfa_token: mfa.mfa_token });
-      const credential = await getAssertion(begin);
-      done(await api.post<Me>(`${V1}/auth/mfa`, { mfa_token: mfa.mfa_token, webauthn: { flow_id: begin.flow_id, credential } }));
+      // the login answer already carries the request options for the user's security keys
+      const credential = await getAssertion(mfa.webauthn);
+      done(await api.post<Me>(`${V1}/auth/mfa`, { mfa_token: mfa.mfa_token, webauthn: { flow_id: mfa.webauthn.flow_id, credential } }, { authRedirect: false }));
     } catch (x) {
       fail(x);
       setBusy("");
@@ -195,7 +195,7 @@ export default function Login() {
                     </Button>
                   </form>
                 )}
-                {mfa.methods.includes("webauthn") && webauthnSupported() && (
+                {mfa.methods.includes("webauthn") && mfa.webauthn && webauthnSupported() && (
                   <Button icon="passkey" onClick={mfaPasskey} busy={busy === "mfa-pk"} variant={mfa.methods.includes("totp") ? "default" : "primary"}>
                     {t("login.mfaPasskey")}
                   </Button>

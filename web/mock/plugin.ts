@@ -7,7 +7,7 @@ import * as F from "./fixtures.ts";
 type Req = IncomingMessage & { body?: unknown };
 type Handler = (req: Req, res: ServerResponse, p: Record<string, string>, q: URLSearchParams) => unknown | Promise<unknown>;
 
-const state = { loggedIn: process.env.MOCK_LOGGED_OUT !== "1", roles: (process.env.MOCK_ROLES ?? "admin,auditor").split(","), reauthAt: Date.now() };
+const state = { loggedIn: process.env.MOCK_LOGGED_OUT !== "1", roles: (process.env.MOCK_ROLES ?? "admin,auditor").split(","), reauthAt: Date.now(), enroll: false };
 const sse = new Set<ServerResponse>();
 
 function send(res: ServerResponse, status: number, body?: unknown, type = "application/json") {
@@ -30,7 +30,19 @@ function me() {
     csrf_token: "mock-csrf-token",
     mfa: { totp: false, passkeys: 2 },
     approver: true,
+    mfa_enrollment_required: state.enroll,
   };
+}
+
+function passkeyOptions(flow_id: string) {
+  return { flow_id, public_key: { publicKey: { challenge: "Y2hhbGxlbmdl", rpId: "localhost", timeout: 60000, userVerification: "required", allowCredentials: [] } } };
+}
+
+function proposal(key: string, before: unknown, after: unknown) {
+  const now = Date.now();
+  const p: F.MockProposal = { id: "dc_" + now, key, change: { before, after }, proposer_id: "u_alice", proposer_name: "alice", status: "pending", created_at: new Date(now).toISOString(), expires_at: new Date(now + 7 * 86400_000).toISOString() };
+  F.proposals.unshift(p);
+  return p;
 }
 
 function broadcast(event: string, data: unknown) {
@@ -65,18 +77,26 @@ on("GET", `${V}/me`, (_q, res) => (state.loggedIn ? me() : err(res, 401, "unauth
 on("POST", `${V}/auth/login`, (req, res) => {
   const b = req.body as { username?: string; password?: string };
   if (b.password === "wrong") return err(res, 401, "unauthorized", "invalid credentials");
-  if (b.username === "mfa") return { mfa_required: true, mfa_token: "mfa_tok", methods: ["totp", "webauthn"] };
+  if (b.username === "mfa") return { mfa_required: true, mfa_token: "mfa_tok", methods: ["totp", "webauthn"], webauthn: passkeyOptions("flow_mfa") };
   state.loggedIn = true;
+  // a local admin without a second factor gets a restricted enrollment session (user name "newadmin")
+  state.enroll = b.username === "newadmin";
   return me();
 });
 on("POST", `${V}/auth/mfa`, () => ((state.loggedIn = true), me()));
-on("POST", `${V}/auth/passkey/begin`, () => ({ flow_id: "flow_1", public_key: { challenge: "Y2hhbGxlbmdl", rpId: "localhost", timeout: 60000, userVerification: "required", allowCredentials: [] } }));
+on("POST", `${V}/auth/passkey/begin`, () => passkeyOptions("flow_1"));
+on("POST", `${V}/auth/webauthn/begin`, () => passkeyOptions("flow_session"));
 on("POST", `${V}/auth/passkey/finish`, () => ((state.loggedIn = true), me()));
 on("POST", `${V}/auth/logout`, () => {
   state.loggedIn = false;
 });
 on("POST", `${V}/auth/reauth`, () => ((state.reauthAt = Date.now()), me()));
-on("POST", `${V}/setup`, () => ({ ...me(), verification_key: "fss1-K0-EXAMPLE-3F9A-77C1-0B2E-91D4-6A5C-E8F0-12AB-34CD" }));
+on("POST", `${V}/setup/begin`, (req, res) => {
+  const b = req.body as { token?: string; username?: string };
+  if (!b.token) return err(res, 403, "forbidden", "forbidden");
+  return { setup_id: "setup_1", totp: { secret: "JBSWY3DPEHPK3PXP", otpauth_url: "otpauth://totp/Ferret:admin?secret=JBSWY3DPEHPK3PXP&issuer=Ferret", enroll_id: "" }, webauthn: null };
+});
+on("POST", `${V}/setup/finish`, () => ((state.loggedIn = true), me()));
 on("GET", `${V}/me/keys`, () => list(F.sshKeys));
 on("POST", `${V}/me/keys`, (req) => {
   const b = req.body as { public_key: string; comment?: string };
@@ -91,16 +111,25 @@ on("DELETE", `${V}/me/keys/:id`, (_r, _s, p) => {
 on("GET", `${V}/me/mfa`, () => F.mfa);
 on("POST", `${V}/me/mfa/totp/begin`, () => ({ secret: "JBSWY3DPEHPK3PXP", otpauth_url: "otpauth://totp/Ferret:alice?secret=JBSWY3DPEHPK3PXP&issuer=Ferret", enroll_id: "en_1" }));
 on("POST", `${V}/me/mfa/totp/finish`, () => {
-  F.mfa.push({ id: "m_t", kind: "totp", name: "Authenticator app", created_at: new Date().toISOString(), last_used_at: undefined as unknown as string });
+  const f = { id: "m_t", kind: "totp", name: "Authenticator app", created_at: new Date().toISOString(), last_used_at: null };
+  F.mfa.push(f);
+  // finishing an enrollment upgrades a restricted session and answers with the new Me
+  if (state.enroll) return ((state.enroll = false), me());
+  return f;
 });
 on("POST", `${V}/me/mfa/webauthn/begin`, () => ({ flow_id: "f2", public_key: { challenge: "Y2hhbGxlbmdl", rp: { name: "Ferret" }, user: { id: "dWFsaWNl", name: "alice", displayName: "Alice" }, pubKeyCredParams: [{ type: "public-key", alg: -7 }] } }));
-on("POST", `${V}/me/mfa/webauthn/finish`, () => undefined);
+on("POST", `${V}/me/mfa/webauthn/finish`, () => {
+  const f = { id: "m_w" + Date.now(), kind: "webauthn", name: "Passkey", created_at: new Date().toISOString(), last_used_at: null };
+  F.mfa.push(f);
+  if (state.enroll) return ((state.enroll = false), me());
+  return f;
+});
 on("DELETE", `${V}/me/mfa/:id`, (_r, res) => (Date.now() - state.reauthAt > 600_000 ? err(res, 403, "reauth_required", "re-authentication required") : undefined));
 on("GET", `${V}/me/tokens`, () => list(F.tokens));
 on("POST", `${V}/me/tokens`, (req, res) => {
   if (Date.now() - state.reauthAt > 600_000) return err(res, 403, "reauth_required", "re-authentication required");
   const b = req.body as { name: string; scopes: string[] };
-  const tok = { id: "tok_" + Date.now(), name: b.name, scopes: b.scopes, created_at: new Date().toISOString() };
+  const tok = { id: "tok_" + Date.now(), user_id: "u_alice", name: b.name, scopes: b.scopes, created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 90 * 86400_000).toISOString(), last_used_at: null };
   F.tokens.push(tok as (typeof F.tokens)[number]);
   return { token: tok, secret: "fer_EXAMPLE0nlyShownOnce9f3c1ae2b7d4" };
 });
@@ -137,7 +166,7 @@ on("GET", `${V}/grants`, () => list(F.grants));
 on("POST", `${V}/grants/:id/revoke`, () => undefined);
 on("GET", `${V}/approvals/:code`, (_r, res, p) =>
   p.code.toUpperCase() === "KQ7M-4X2D"
-    ? { id: "ap_1", purpose: "login", code: "KQ7M-4X2D", source_ip: "198.51.100.7", client_version: "SSH-2.0-OpenSSH_9.9", target: "db01", login: "root", key_fp: F.sshKeys[0]!.fingerprint, via: "jump", expires_at: new Date(Date.now() + 112_000).toISOString(), created_at: new Date(Date.now() - 8_000).toISOString(), user: { name: "alice" }, policy: "prod-db-oncall", target_address: "10.42.42.11" }
+    ? { id: "ap_1", purpose: "login", code: "KQ7M-4X2D", source_ip: "198.51.100.7", client_version: "SSH-2.0-OpenSSH_9.9", target: "db01", login: "root", key_fp: F.sshKeys[0]!.fingerprint, via: "jump", expires_at: new Date(Date.now() + 112_000).toISOString(), status: "pending", user: { name: "alice" }, same_ip: true }
     : err(res, 404, "not_found", "unknown code"),
 );
 on("POST", `${V}/approvals/:code/approve`, () => undefined);
@@ -164,7 +193,9 @@ on("GET", `${V}/sessions`, (_r, _s, _p, q) => {
 on("GET", `${V}/sessions/:id`, (_r, res, p) => {
   const s = F.sessions.find((x) => x.id === p.id);
   if (!s) return err(res, 404, "not_found", "no such session");
-  return { session: s, live: s.live, recording: s.recording_id ? { id: s.recording_id, session_id: s.id, started: s.started_at, ended: s.ended_at, bytes: 49_356, chunks: 2, duration: 204.4, head: "9f3c1ae2b7d40c51e9a2f6b8c3d1e0f7a4b5c6d7e8f90123456789abcdef0e21a", sealed: !s.live } : undefined };
+  // the detail carries core.Session (no "live" inside) plus live and recording.Info
+  const { live, ...session } = s;
+  return { session, live, recording: s.recording_id ? { id: s.recording_id, session_id: s.id, started: s.started_at, ended: s.ended_at ?? null, bytes: 49_356, chunks: 2, duration: 204.4, head: "9f3c1ae2b7d40c51e9a2f6b8c3d1e0f7a4b5c6d7e8f90123456789abcdef0e21a", sealed: !s.live } : undefined };
 });
 on("POST", `${V}/sessions/:id/terminate`, (_r, _s, p) => {
   const s = F.sessions.find((x) => x.id === p.id);
@@ -207,7 +238,8 @@ on("GET", `${V}/audit/events`, (_r, _s, _p, q) => {
 on("GET", `${V}/audit/events/:seq`, (_r, res, p) => {
   const e = F.chain.find((x) => x.seq === Number(p.seq));
   if (!e) return err(res, 404, "not_found", "no such event");
-  return { ...e, checkpoint: F.checkpoints.find((c) => c.seq >= e.seq) ?? null };
+  const checkpoint = F.checkpoints.find((c) => c.seq >= e.seq);
+  return checkpoint ? { event: e, checkpoint } : { event: e };
 });
 on("POST", `${V}/audit/export`, (_r, res) => {
   if (Date.now() - state.reauthAt > 600_000) return err(res, 403, "reauth_required", "re-authentication required");
@@ -282,18 +314,25 @@ on("DELETE", `${V}/groups/:id`, (_r, _s, p) => {
   const i = F.groups.findIndex((x) => x.id === p.id);
   if (i >= 0) F.groups.splice(i, 1);
 });
-on("GET", `${V}/identity-providers`, () => F.idps);
+on("GET", `${V}/identity-providers`, () => list(F.idps));
 on("GET", `${V}/identity-providers/:id/preview`, (_r, res, _p, q) => {
   const u = F.users.find((x) => x.name === q.get("user") || x.email === q.get("user"));
   if (!u) return err(res, 404, "not_found", "no login of this user yet");
   const claimGroups = u.name === "alice" ? ["sre", "oncall", "db-owners", "ferret-admins", "staff"] : u.groups;
+  const p = F.idps[0]!;
+  const gm = p.group_map as Record<string, string>;
+  const rm = p.role_map as Record<string, string>;
   return {
-    user: u.name,
-    last_login: u.last_sso_at,
     claims: { sub: "8d1c" + u.id, preferred_username: u.name, email: u.email, email_verified: true, groups: claimGroups, acr: "mfa", amr: ["pwd", "hwk"] },
-    groups: u.groups,
-    roles: u.roles,
-    rules: F.idps[0]!.mappings.map((m) => ({ ...m, matched: claimGroups.includes(m.value) })),
+    mapping: {
+      username: u.name,
+      email: u.email,
+      display_name: u.display_name,
+      idp_groups: claimGroups,
+      groups: [...new Set(claimGroups.map((g) => gm[g]).filter(Boolean))].sort(),
+      roles: [...new Set(claimGroups.map((g) => rm[g]).filter(Boolean))].sort(),
+      allowed: true,
+    },
   };
 });
 on("GET", `${V}/policies`, () => list(F.policies));
@@ -317,9 +356,8 @@ on("PATCH", `${V}/settings`, (req, res) => {
   const b = req.body as Record<string, unknown>;
   const gated = Object.entries(b).find(([k, v]) => (k === "retention.recordings_days" || k === "retention.audit_days") && Number(v) < Number(F.settings[k]));
   if (gated && F.settings["security.dual_control"]) {
-    const p = { id: "dc_" + Date.now(), key: gated[0], before: F.settings[gated[0]], after: gated[1], proposed_by: { id: "u_alice", name: "alice" }, created_at: new Date().toISOString(), status: "pending" };
-    F.proposals.unshift(p as (typeof F.proposals)[number]);
-    return send(res, 202, { proposal: p });
+    const p = proposal(gated[0], F.settings[gated[0]], gated[1]);
+    return send(res, 202, { proposal: p, proposals: [p] });
   }
   Object.assign(F.settings, b);
   return F.settings;
@@ -327,21 +365,22 @@ on("PATCH", `${V}/settings`, (req, res) => {
 on("GET", `${V}/dual-control`, () => list(F.proposals));
 on("POST", `${V}/dual-control/:id/approve`, (_r, res, p) => {
   const x = F.proposals.find((y) => y.id === p.id);
-  if (x && (x.proposed_by as { name: string }).name === "alice") return err(res, 403, "forbidden", "the proposer cannot approve their own change");
-  if (x) x.status = "approved";
+  if (x && x.proposer_id === "u_alice") return err(res, 403, "forbidden", "a second person must decide this proposal");
+  if (x) Object.assign(x, { status: "approved", decided_by: "u_alice", decided_by_name: "alice", decided_at: new Date().toISOString() });
+  return x;
 });
 on("POST", `${V}/dual-control/:id/reject`, (_r, _s, p) => {
   const x = F.proposals.find((y) => y.id === p.id);
-  if (x) x.status = "rejected";
+  if (x) Object.assign(x, { status: "rejected", decided_by: "u_alice", decided_by_name: "alice", decided_at: new Date().toISOString() });
+  return x;
 });
 on("GET", `${V}/ca`, () => F.ca);
 on("POST", `${V}/ca/rotate`, (_r, res) => (Date.now() - state.reauthAt > 600_000 ? err(res, 403, "reauth_required", "re-authentication required") : undefined));
-on("GET", `${V}/audit/sinks`, () => F.settings["audit.sinks"]);
+on("GET", `${V}/audit/sinks`, () => list(F.settings["audit.sinks"] as unknown[]));
 on("PUT", `${V}/audit/sinks`, (req, res) => {
   if (Date.now() - state.reauthAt > 600_000) return err(res, 403, "reauth_required", "re-authentication required");
-  const p = { id: "dc_" + Date.now(), key: "audit.sinks", before: F.settings["audit.sinks"], after: req.body, proposed_by: { id: "u_alice", name: "alice" }, created_at: new Date().toISOString(), status: "pending" };
-  F.proposals.unshift(p as (typeof F.proposals)[number]);
-  return send(res, 202, { proposal: p });
+  const p = proposal("audit.sinks", F.settings["audit.sinks"], req.body);
+  return send(res, 202, { proposal: p, proposals: [p] });
 });
 on("POST", `${V}/cli/authorize`, () => ({ redirect_url: "http://127.0.0.1:53682/callback?code=mock&state=x" }));
 
@@ -405,7 +444,7 @@ function terminalSocket(ws: WebSocket, url: URL) {
   const login = url.searchParams.get("login") ?? "root";
   const prompt = `\x1b[32m${login}@${target}\x1b[0m:~${login === "root" ? "#" : "$"} `;
   ws.send(JSON.stringify({ type: "session", id: "s_" + Math.random().toString(36).slice(2, 8) }));
-  ws.send(Buffer.from(`\x1b[38;5;147mFerret\x1b[0m\x1b[2m · connected to ${target} as ${login}\r\nThis session is recorded. Certificate valid 5 min, renewed while you are active.\x1b[0m\r\n\r\nWelcome to Ubuntu 24.04.1 LTS (GNU/Linux 6.8.0-49-generic x86_64)\r\n\x1b[2mLast login: Sat Nov 28 14:21:12 2026 from 10.42.42.2\x1b[0m\r\n${prompt}`));
+  ws.send(Buffer.from(`\x1b[38;5;147mFerret\x1b[0m\x1b[2m · connected to ${target} as ${login}\r\nThis session is recorded. Certificate valid 5 min, renewed while you are active.\x1b[0m\r\n\r\nWelcome to Ubuntu 24.04.1 LTS (GNU/Linux 6.8.0-49-generic x86_64)\r\n\x1b[2mLast login: Sat Nov 28 14:21:12 2026 from 192.0.2.2\x1b[0m\r\n${prompt}`));
   let line = "";
   ws.on("message", (data, isBinary) => {
     if (!isBinary) return; // resize JSON

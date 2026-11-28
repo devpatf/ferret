@@ -7,7 +7,6 @@ import { q } from "../../api/queries";
 import type { IdentityProvider } from "../../api/types";
 import { useT } from "../../i18n";
 import { Badge, Button, Card, CardBody, CardHeader, CommandChip, Empty, Icon, Input, JsonView, Kv, Notice, PageHeader, SectionHeader, SkeletonRows, TableWrap, Tag } from "../../ui";
-import { relative, when } from "../../lib/fmt";
 import { useDebounced } from "../../lib/hooks";
 
 export default function CfgIdp() {
@@ -41,8 +40,23 @@ export default function CfgIdp() {
   );
 }
 
+interface Rule {
+  value: string;
+  group?: string;
+  role?: string;
+}
+
+/** One row per IdP group named in group_map or role_map (the claim is always groups_claim). */
+function rulesOf(p: IdentityProvider): Rule[] {
+  const gm = p.group_map ?? {};
+  const rm = p.role_map ?? {};
+  return [...new Set([...Object.keys(gm), ...Object.keys(rm)])].sort().map((v) => ({ value: v, group: gm[v], role: rm[v] }));
+}
+
 function Provider({ p, callback }: { p: IdentityProvider; callback: string }) {
   const t = useT();
+  const rules = rulesOf(p);
+  const passThrough = Object.keys(p.group_map ?? {}).length === 0;
   return (
     <Card>
       <CardHeader title={<span className="row"><Icon name="id" className="subtle" />{p.name}<span className="subtle mono small">{p.id}</span></span>}>
@@ -55,9 +69,10 @@ function Provider({ p, callback }: { p: IdentityProvider; callback: string }) {
             [t("idp.issuer"), <code key="i">{p.issuer}</code>],
             [t("idp.clientId"), <code key="c">{p.client_id ?? "—"}</code>],
             [t("idp.scopes"), <span key="s" className="row">{(p.scopes ?? []).map((x) => <Tag key={x} k={x} />)}</span>],
-            [t("idp.groupsClaim"), <code key="g">{p.groups_claim ?? "groups"}</code>],
-            [t("idp.usernameClaim"), <code key="u">{p.username_claim ?? "preferred_username"}</code>],
-            [t("idp.backchannel"), p.backchannel_logout ? t("common.yes") : t("common.no")],
+            [t("idp.groupsClaim"), <code key="g">{p.groups_claim || "groups"}</code>],
+            [t("idp.usernameClaim"), <code key="u">{p.username_claim || "preferred_username"}</code>],
+            [t("idp.allowedGroups"), p.allowed_groups.length ? <span key="a" className="row">{p.allowed_groups.map((x) => <Tag key={x} k={x} />)}</span> : t("idp.anyGroup")],
+            [t("idp.autoCreate"), p.auto_create ? t("common.yes") : t("common.no")],
           ]}
         />
         <div className="stack">
@@ -65,9 +80,8 @@ function Provider({ p, callback }: { p: IdentityProvider; callback: string }) {
           <CommandChip command={callback} prompt="" />
         </div>
         <SectionHeader title={t("idp.mapping")} sub={t("idp.mappingSub")} first />
-        {(p.mappings ?? []).length === 0 ? (
-          <span className="muted small">{t("idp.noMapping")}</span>
-        ) : (
+        {passThrough && <span className="muted small">{t("idp.passThrough")}</span>}
+        {rules.length === 0 ? null : (
           <TableWrap label={t("idp.mapping")}>
             <table>
               <thead>
@@ -79,9 +93,9 @@ function Provider({ p, callback }: { p: IdentityProvider; callback: string }) {
                 </tr>
               </thead>
               <tbody>
-                {(p.mappings ?? []).map((m, i) => (
-                  <tr key={i}>
-                    <td><code>{m.claim}</code></td>
+                {rules.map((m) => (
+                  <tr key={m.value}>
+                    <td><code>{p.groups_claim || "groups"}</code></td>
                     <td><code>{m.value}</code></td>
                     <td>{m.group ? <Tag k={m.group} /> : <span className="subtle">—</span>}</td>
                     <td>{m.role ? <Badge tone={m.role === "admin" ? "accent" : m.role === "auditor" ? "seal" : "default"}>{t(`role.${m.role}`)}</Badge> : <span className="subtle">—</span>}</td>
@@ -91,17 +105,18 @@ function Provider({ p, callback }: { p: IdentityProvider; callback: string }) {
             </table>
           </TableWrap>
         )}
-        <Preview id={p.id} />
+        <Preview p={p} rules={rules} />
       </CardBody>
     </Card>
   );
 }
 
-function Preview({ id }: { id: string }) {
+function Preview({ p, rules }: { p: IdentityProvider; rules: Rule[] }) {
   const t = useT();
   const [user, setUser] = useState("");
   const du = useDebounced(user.trim(), 400);
-  const pv = useQuery(q.idpPreview(id, du));
+  const pv = useQuery(q.idpPreview(p.id, du));
+  const m = pv.data?.mapping;
   return (
     <div className="stack">
       <SectionHeader title={t("idp.preview")} sub={t("idp.previewSub")} first />
@@ -111,19 +126,20 @@ function Preview({ id }: { id: string }) {
         {user && <Button size="sm" variant="ghost" onClick={() => setUser("")}>{t("common.clear")}</Button>}
       </div>
       {pv.isError && <Notice tone={isApiError(pv.error, "not_found") ? undefined : "err"} icon="user">{isApiError(pv.error, "not_found") ? t("idp.noLogin", { user: du }) : pv.error.message}</Notice>}
-      {pv.data && (
+      {pv.data && m && (
         <div className={s.previewGrid}>
           <div className="stack">
-            <div className="label">{t("idp.claims", { time: pv.data.last_login ? `${when(pv.data.last_login)} UTC · ${relative(pv.data.last_login)}` : "—" })}</div>
+            <div className="label">{t("idp.claims")}</div>
             <JsonView value={pv.data.claims} />
           </div>
           <div className="stack">
             <div className="label">{t("idp.rules")}</div>
             <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: 6 }}>
-              {(pv.data.rules ?? []).map((r, i) => (
-                <li key={i} className="row small">
+              {rules.length === 0 && <li className="muted small">{t("idp.passThrough")}</li>}
+              {rules.map((r) => ({ ...r, matched: m.idp_groups.includes(r.value) })).map((r) => (
+                <li key={r.value} className="row small">
                   <Icon name={r.matched ? "check" : "dash"} className={r.matched ? s.matched : s.unmatched} />
-                  <code>{`${r.claim} ∋ ${r.value}`}</code>
+                  <code>{`${p.groups_claim || "groups"} ∋ ${r.value}`}</code>
                   <span className="subtle">→</span>
                   {r.group && <Tag k={r.group} />}
                   {r.role && <Badge>{t(`role.${r.role}`)}</Badge>}
@@ -133,8 +149,10 @@ function Preview({ id }: { id: string }) {
             <div className="label">{t("idp.result")}</div>
             <Kv
               items={[
-                [t("users.groups"), <span key="g" className="row">{pv.data.groups.map((g) => <Tag key={g} k={g} />)}</span>],
-                [t("users.roles"), <span key="r" className="row">{pv.data.roles.map((r) => <Badge key={r}>{t(`role.${r}`)}</Badge>)}</span>],
+                [t("users.login"), <code key="u">{m.username || "—"}</code>],
+                [t("users.groups"), <span key="g" className="row">{m.groups.map((g) => <Tag key={g} k={g} />)}{!m.groups.length && "—"}</span>],
+                [t("users.roles"), <span key="r" className="row">{m.roles.map((r) => <Badge key={r}>{t(`role.${r}`)}</Badge>)}{!m.roles.length && "—"}</span>],
+                [t("idp.signIn"), m.allowed ? <Badge key="a" tone="ok">{t("idp.allowed")}</Badge> : <Badge key="a" tone="err">{m.denied_reason || t("idp.denied")}</Badge>],
               ]}
             />
           </div>

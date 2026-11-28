@@ -6,7 +6,7 @@ import { usePageTitle } from "../../app/title";
 import { onStream } from "../../app/stream";
 import { api, isApiError, saveResponse } from "../../api/client";
 import { q, V1 } from "../../api/queries";
-import type { AuditEvent, Checkpoint } from "../../api/types";
+import type { AuditEvent, AuditEventDetail, Checkpoint } from "../../api/types";
 import { useT, type TFunc } from "../../i18n";
 import { Badge, Button, Card, CardHeader, Checkbox, Dialog, Drawer, Dot, Empty, ExplainPath, Field, HashChip, Icon, Input, JsonView, Kv, LabeledInput, Notice, PageHeader, Select, SkeletonRows, Who, cx, type Step } from "../../ui";
 import { CATEGORIES, CATEGORY_ORDER, actorName, categoryOf, eventTone, isSealType, summarize, type Category } from "../../lib/events";
@@ -48,7 +48,7 @@ export default function Audit() {
   const [mountedAt] = useState(() => Math.floor(Date.now() / 60000) * 60000);
   const from = useMemo(() => (range && RANGES[range] ? new Date(mountedAt - RANGES[range]! * 1000).toISOString() : undefined), [range, mountedAt]);
   const filter = useMemo(
-    () => ({ type: cat === "all" ? undefined : CATEGORIES[cat], severity: severity || undefined, outcome: outcome || undefined, q: qText || undefined, actor: actor || undefined, from }),
+    () => ({ type: cat === "all" ? undefined : CATEGORIES[cat].join(","), severity: severity || undefined, outcome: outcome || undefined, q: qText || undefined, actor: actor || undefined, from }),
     [cat, severity, outcome, qText, actor, from],
   );
   const filtered = cat !== "all" || !!severity || !!outcome || !!qText || !!actor || !!range;
@@ -261,8 +261,8 @@ function EventDetail({ seq, onJump, bare }: { seq: number; onJump: (s: number) =
         </Notice>
       </div>
     );
-  const e = ev.data;
-  const cp = e.checkpoint ?? null;
+  const e = ev.data.event;
+  const cp = ev.data.checkpoint ?? null;
   const body = (
     <div className={s.detailB} style={bare ? undefined : { padding: 16 }}>
       <Kv
@@ -386,7 +386,7 @@ function VerifyInclusion({ e, cp }: { e: AuditEvent; cp: Checkpoint | null }) {
     try {
       if (e.seq > 1) {
         try {
-          const prev = await api.get<AuditEvent>(`${V1}/audit/events/${e.seq - 1}`);
+          const { event: prev } = await api.get<AuditEventDetail>(`${V1}/audit/events/${e.seq - 1}`);
           out.push(prev.hash === e.prev ? { state: "ok", title: t("audit.v.linked"), detail: t("audit.v.linkedSub", { seq: fseq(e.seq - 1) }) } : { state: "fail", title: t("audit.v.unlinked"), detail: t("audit.v.unlinkedSub", { seq: fseq(e.seq - 1) }) });
         } catch (x) {
           out.push(isApiError(x, "not_found") ? { state: "warn", title: t("audit.v.pruned"), detail: t("audit.v.prunedSub") } : { state: "warn", title: t("audit.v.prevUnavailable") });

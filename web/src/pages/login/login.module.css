@@ -20,3 +20,8 @@
 .secret { display: grid; gap: 10px; margin-top: 16px; }
 .secret code { display: block; padding: 12px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--line); font-size: 14px; letter-spacing: .04em; overflow-wrap: anywhere; }
 @media (max-width: 640px) { .card { padding: 24px 20px 22px; } }
+.totp { display: grid; gap: 10px; }
+.qr { display: flex; justify-content: center; }
+.totpSecret { display: block; font: 500 13px/1.5 var(--mono); letter-spacing: .08em; overflow-wrap: anywhere; color: var(--fg); }
+.actions { display: grid; gap: 8px; }
+.codeField input { font: 500 20px/1 var(--mono); letter-spacing: .3em; text-align: center; height: 46px; }

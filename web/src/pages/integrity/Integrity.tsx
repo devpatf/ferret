@@ -366,6 +366,7 @@ function EpochFact({ d, t }: { d: IntegrityStatus; t: TFunc }) {
 }
 
 function BreakSection({ d, lv, brokenAt, t }: { d: IntegrityStatus; lv: VerifyResult | null; brokenAt?: number; t: TFunc }) {
+  const { auditor } = useSession();
   const nav = useNavigate();
   const covering = d.last_checkpoint;
   return (
@@ -385,14 +386,16 @@ function BreakSection({ d, lv, brokenAt, t }: { d: IntegrityStatus; lv: VerifyRe
             {t("integrity.breakHelp")}
           </Notice>
           <CommandChip command={`ferret audit verify --from ${brokenAt ?? 1} --sink <sink-id>`} />
-          <div className="row">
-            <Button icon="list" onClick={() => nav(brokenAt ? `/audit/${brokenAt}` : "/audit")}>
-              {t("integrity.openEvent")}
-            </Button>
-            <Button icon="download" onClick={() => nav("/audit?export=1")}>
-              {t("integrity.exportEvidence")}
-            </Button>
-          </div>
+          {auditor && (
+            <div className="row">
+              <Button icon="list" onClick={() => nav(brokenAt ? `/audit/${brokenAt}` : "/audit")}>
+                {t("integrity.openEvent")}
+              </Button>
+              <Button icon="download" onClick={() => nav("/audit?export=1")}>
+                {t("integrity.exportEvidence")}
+              </Button>
+            </div>
+          )}
         </CardBody>
       </Card>
     </>

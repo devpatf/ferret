@@ -14,6 +14,7 @@ import s from "./shell.module.css";
 
 const Login = lazy(() => import("../pages/login/Login"));
 const Setup = lazy(() => import("../pages/login/Setup"));
+const Enroll = lazy(() => import("../pages/login/Enroll"));
 const Confirm = lazy(() => import("../pages/confirm/Confirm"));
 const CliLogin = lazy(() => import("../pages/cli/CliLogin"));
 const MyTargets = lazy(() => import("../pages/targets/MyTargets"));
@@ -75,7 +76,7 @@ function returnTo(loc: { pathname: string; search: string }) {
   return encodeURIComponent(loc.pathname + loc.search);
 }
 
-/** Loads /me; unauthenticated users go to /login?return_to=… */
+/** Loads /me; unauthenticated users go to /login?return_to=…, enrollment sessions to the MFA enrollment. */
 function RequireAuth({ children, fallback }: { children: ReactNode; fallback?: ReactNode }) {
   const loc = useLocation();
   const me = useQuery(q.me());
@@ -88,6 +89,13 @@ function RequireAuth({ children, fallback }: { children: ReactNode; fallback?: R
     return <ErrorScreen error={me.error} />;
   }
   setCsrfToken(me.data.csrf_token);
+  // restricted session: a local admin without a second factor may only enroll one
+  if (me.data.mfa_enrollment_required)
+    return (
+      <Suspense fallback={null}>
+        <Enroll me={me.data} />
+      </Suspense>
+    );
   return <SessionProvider me={me.data}>{children}</SessionProvider>;
 }
 
@@ -199,9 +207,16 @@ const router = createBrowserRouter([
             children: [
               { path: "/sessions", element: page(<Sessions />) },
               { path: "/sessions/:id", element: page(<SessionDetail />) },
+              { path: "/integrity", element: page(<Integrity />) },
+              { path: "/settings", element: page(<Settings />) },
+            ],
+          },
+          {
+            // the audit log is the auditors' (GET /audit/events is auditor-only; admins see integrity status)
+            element: <RequireRole roles={["auditor"]} />,
+            children: [
               { path: "/audit", element: page(<Audit />) },
               { path: "/audit/:seq", element: page(<Audit />) },
-              { path: "/integrity", element: page(<Integrity />) },
             ],
           },
           {
@@ -214,7 +229,6 @@ const router = createBrowserRouter([
               { path: "/config/idp", element: page(<CfgIdp />) },
               { path: "/config/policies", element: page(<CfgPolicies />) },
               { path: "/config/tickets", element: page(<CfgTickets />) },
-              { path: "/settings", element: page(<Settings />) },
             ],
           },
           { path: "*", element: <NotFound /> },

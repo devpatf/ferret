@@ -46,7 +46,7 @@ function DetailView({ d }: { d: Detail }) {
   const { admin } = useSession();
   const [params] = useSearchParams();
   const ss = d.session;
-  const live = d.live || ss.live;
+  const live = d.live;
   const [kill, setKill] = useState(false);
   const now = useNow();
   const what = `${ss.login}@${ss.target_name}`;
@@ -87,7 +87,14 @@ function DetailView({ d }: { d: Detail }) {
           </>
         }
       />
-      {live ? <LiveView id={ss.id} what={what} /> : d.recording ? <Recording d={d} initialT={Number(params.get("t")) || undefined} initialQ={params.get("q") ?? ""} /> : (
+      {live ? <LiveView id={ss.id} what={what} /> : d.recording ? <Recording d={d} initialT={Number(params.get("t")) || undefined} initialQ={params.get("q") ?? ""} /> : ss.recording_id ? (
+        // the server omits the recording info when the caller's role may not view it
+        <Card>
+          <Empty title={t("session.recordingHidden")} icon="lock">
+            {t("session.recordingForbidden")}
+          </Empty>
+        </Card>
+      ) : (
         <Card>
           <Empty title={t("session.noRecording")} icon="file">
             {t("session.noRecordingBody")}

@@ -2,7 +2,9 @@
 // - cookies are same-origin; state-changing requests carry X-CSRF-Token from GET /api/v1/me
 // - error bodies {"error":{"code","message"}} become ApiError
 // - reauth_required opens the re-auth dialog (registered handler) and retries once
-// - pending_dual_control (202 {proposal} or error code) is reported to a handler (toast)
+// - unauthorized (401) sends the browser to the login page, except for calls that check credentials
+//   (authRedirect: false), where a 401 only means "wrong password/code"
+// - a 202 {proposal, proposals} (dual control) or the pending_dual_control error code is reported to a handler (toast)
 import type { ApiErrorBody, ErrorCode, ListResponse, Proposal } from "./types";
 
 export class ApiError extends Error {
@@ -33,6 +35,8 @@ export interface RequestOptions {
   raw?: boolean;
   /** internal: whether a reauth_required error may trigger the dialog */
   reauth?: boolean;
+  /** false: a 401 is a failed credential check (wrong password, TOTP or passkey), not an expired session */
+  authRedirect?: boolean;
   headers?: Record<string, string>;
 }
 
@@ -74,16 +78,14 @@ const MUTATING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 async function parseError(res: Response): Promise<ApiError> {
   let code: ErrorCode = res.status === 401 ? "unauthorized" : res.status === 403 ? "forbidden" : res.status === 404 ? "not_found" : "internal";
   let message = res.statusText || `HTTP ${res.status}`;
-  let proposal: Proposal | undefined;
   try {
     const body = (await res.json()) as Partial<ApiErrorBody>;
     if (body?.error?.code) code = body.error.code;
     if (body?.error?.message) message = body.error.message;
-    proposal = body?.error?.proposal;
   } catch {
     /* not JSON */
   }
-  return new ApiError(code, message, res.status, proposal);
+  return new ApiError(code, message, res.status);
 }
 
 export async function request<T>(method: string, path: string, o: RequestOptions = {}): Promise<T> {
@@ -110,7 +112,7 @@ export async function request<T>(method: string, path: string, o: RequestOptions
       const ok = await reauthHandler();
       if (ok) return request<T>(method, path, { ...o, reauth: false });
     }
-    if (err.code === "unauthorized" && unauthorizedHandler) unauthorizedHandler();
+    if (err.code === "unauthorized" && o.authRedirect !== false && unauthorizedHandler) unauthorizedHandler();
     if (err.code === "pending_dual_control" && dualControlHandler) dualControlHandler(err.proposal);
     throw err;
   }

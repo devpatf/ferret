@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, api, asList, buildQuery, isApiError, onPendingDualControl, onReauthRequired, setCsrfToken } from "./client";
+import { ApiError, api, asList, buildQuery, isApiError, onPendingDualControl, onReauthRequired, onUnauthorized, setCsrfToken } from "./client";
 
 function json(status: number, body: unknown, headers: Record<string, string> = {}) {
   return new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
@@ -31,6 +31,17 @@ describe("request", () => {
     vi.unstubAllGlobals();
     onReauthRequired(null);
     onPendingDualControl(null);
+    onUnauthorized(null);
+  });
+
+  it("treats a 401 as an expired session unless the call checks credentials", async () => {
+    const handler = vi.fn();
+    onUnauthorized(handler);
+    fetchMock.mockImplementation(() => Promise.resolve(json(401, { error: { code: "unauthorized", message: "invalid credentials" } })));
+    await expect(api.post("/api/v1/auth/reauth", { password: "x" }, { authRedirect: false })).rejects.toMatchObject({ code: "unauthorized" });
+    expect(handler).not.toHaveBeenCalled();
+    await expect(api.get("/api/v1/targets")).rejects.toMatchObject({ code: "unauthorized" });
+    expect(handler).toHaveBeenCalledTimes(1);
   });
 
   it("sends the CSRF header only on state-changing requests", async () => {
@@ -75,10 +86,11 @@ describe("request", () => {
   it("reports dual-control proposals from 202 responses", async () => {
     const dc = vi.fn();
     onPendingDualControl(dc);
-    fetchMock.mockResolvedValueOnce(json(202, { proposal: { id: "dc_1", key: "retention.audit_days" } }));
+    const p = { id: "dc_1", key: "retention.audit_days" };
+    fetchMock.mockResolvedValueOnce(json(202, { proposal: p, proposals: [p] }));
     const r = await api.patch("/api/v1/settings", { "retention.audit_days": 30 });
-    expect(dc).toHaveBeenCalledWith({ id: "dc_1", key: "retention.audit_days" });
-    expect(r).toEqual({ proposal: { id: "dc_1", key: "retention.audit_days" } });
+    expect(dc).toHaveBeenCalledWith(p);
+    expect(r).toEqual({ proposal: p, proposals: [p] });
   });
 
   it("returns undefined for 204 and text for non-JSON", async () => {
