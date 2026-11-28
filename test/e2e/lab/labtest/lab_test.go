@@ -396,7 +396,7 @@ func localForward(t *testing.T, k *sshKit) {
 	c := exec.CommandContext(ctx, "ssh", "-F", k.conf, "-N", "-o", "ExitOnForwardFailure=yes",
 		"-L", fmt.Sprintf("127.0.0.1:%d:localhost:5432", port), "root@edge01.ferret")
 	must(t, c.Start())
-	defer c.Wait()
+	defer func() { cancel(); _ = c.Wait() }()
 	var conn net.Conn
 	eventually(t, 15*time.Second, "forward listener", func() bool {
 		conn, err = net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
@@ -413,8 +413,15 @@ func localForward(t *testing.T, k *sshKit) {
 		t.Fatalf("echo mismatch: %q", line)
 	}
 	// forwarding elsewhere is denied by policy
-	out := k.fails(t, exec.Command("ssh", "-F", k.conf, "-N", "-o", "ExitOnForwardFailure=yes", "-W", "localhost:22", "root@edge01.ferret"))
-	_ = out
+	wctx, wcancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer wcancel()
+	w := exec.CommandContext(wctx, "ssh", "-F", k.conf, "-W", "localhost:22", "root@edge01.ferret")
+	w.Stdin = strings.NewReader("")
+	if out, err := w.CombinedOutput(); err == nil && wctx.Err() == nil {
+		t.Fatalf("forward to localhost:22 was not denied: %s", out)
+	} else if wctx.Err() != nil {
+		t.Fatal("denied forward hung instead of failing")
+	}
 }
 
 type session struct {
