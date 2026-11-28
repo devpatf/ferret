@@ -104,8 +104,10 @@ type Subject struct {
 	Login string `json:"login,omitempty"`
 }
 
-// Event is one audit record. Seq, ID, TS (if zero), Epoch, Prev, Hash and Seal are assigned by the
-// writer; emitters fill the rest.
+// Event is one audit record. Seq, ID, TS, Epoch, Prev, Hash and Seal are assigned by the writer;
+// emitters fill the rest. The chain time TS always comes from the writer's clock (monotonic within
+// the chain, so seal epochs can be checked against it); a non-zero TS supplied by the emitter is
+// preserved as data.occurred_at.
 type Event struct {
 	Seq      int64          `json:"seq"`
 	ID       string         `json:"id"`

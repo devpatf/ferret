@@ -316,7 +316,7 @@ aber nicht unbemerkt tun, sobald auch nur eine externe Kopie oder der Offline-Se
 ```
 
 - `hash = SHA-256("ferret/audit/v1" ‖ prev ‖ JCS(event ohne hash, seal))`, mit Kanonisierung nach RFC 8785 (JCS)
-- `seal = HMAC-SHA-256(K_epoch, hash)` (§9.3)
+- `seal = HMAC-SHA-256(K_epoch, "ferret/seal/v1" ‖ hash)` (§9.3; normatives Format inkl. Domain-Separation in `docs/audit-format.md`)
 - `seq` lückenlos und monoton, `id` als UUIDv7
 - Secrets erscheinen nie im Klartext. Bei Konfigurationsänderungen enthält `data` ein Diff, in dem Secrets durch
   `"<redacted:sha256:…>"` ersetzt sind.
