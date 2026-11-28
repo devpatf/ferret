@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"net"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -52,6 +53,10 @@ func newWebAuthn(cfg *config.Config) (*webauthn.WebAuthn, error) {
 	u, err := url.Parse(cfg.PublicURL)
 	if err != nil || u.Hostname() == "" {
 		return nil, fmt.Errorf("auth: invalid public_url for WebAuthn")
+	}
+	if net.ParseIP(u.Hostname()) != nil {
+		// WebAuthn requires a domain as relying party id; passkeys are unavailable on IP URLs.
+		return nil, nil
 	}
 	origin := u.Scheme + "://" + u.Host
 	return webauthn.New(&webauthn.Config{
@@ -128,6 +133,9 @@ func (s *Service) takeFlow(id, kind string) (*waFlow, bool) {
 }
 
 func (s *Service) beginUserAssertion(ctx context.Context, u *core.User, kind string) (*FlowOptions, error) {
+	if s.wa == nil {
+		return nil, ErrPasskeysUnavailable
+	}
 	w, err := s.loadWAUser(ctx, u)
 	if err != nil {
 		return nil, err
@@ -154,6 +162,9 @@ func (s *Service) VerifySessionAssertion(ctx context.Context, u *core.User, a *A
 }
 
 func (s *Service) finishUserAssertion(ctx context.Context, u *core.User, kind string, a *Assertion) (*store.MFAFactor, error) {
+	if s.wa == nil {
+		return nil, ErrPasskeysUnavailable
+	}
 	if a == nil {
 		return nil, ErrInvalidCredentials
 	}
@@ -197,6 +208,9 @@ func (s *Service) updateCredential(ctx context.Context, w *waUser, cred *webauth
 
 // BeginPasskeyLogin starts a usernameless (discoverable credential) login.
 func (s *Service) BeginPasskeyLogin(ip netip.Addr) (*FlowOptions, error) {
+	if s.wa == nil {
+		return nil, ErrPasskeysUnavailable
+	}
 	if !s.AllowIP(ip) {
 		return nil, ErrRateLimited
 	}
@@ -209,6 +223,9 @@ func (s *Service) BeginPasskeyLogin(ip netip.Addr) (*FlowOptions, error) {
 
 // FinishPasskeyLogin completes a usernameless login.
 func (s *Service) FinishPasskeyLogin(ctx context.Context, a *Assertion, ip netip.Addr, ua string) (*LoginResult, error) {
+	if s.wa == nil {
+		return nil, ErrPasskeysUnavailable
+	}
 	if !s.AllowIP(ip) {
 		return nil, ErrRateLimited
 	}
@@ -268,6 +285,9 @@ func (s *Service) FinishPasskeyLogin(ctx context.Context, a *Assertion, ip netip
 
 // BeginRegistration starts adding a passkey / security key for u.
 func (s *Service) BeginRegistration(ctx context.Context, u *core.User) (*FlowOptions, error) {
+	if s.wa == nil {
+		return nil, ErrPasskeysUnavailable
+	}
 	w, err := s.loadWAUser(ctx, u)
 	if err != nil {
 		return nil, err
@@ -276,6 +296,9 @@ func (s *Service) BeginRegistration(ctx context.Context, u *core.User) (*FlowOpt
 }
 
 func (s *Service) beginRegistration(w *waUser, kind, userID string) (*FlowOptions, error) {
+	if s.wa == nil {
+		return nil, ErrPasskeysUnavailable
+	}
 	var excl []protocol.CredentialDescriptor
 	for _, c := range w.creds {
 		excl = append(excl, c.Descriptor())
@@ -313,6 +336,9 @@ func (s *Service) FinishRegistration(ctx context.Context, actor *core.Identity, 
 }
 
 func (s *Service) createCredential(w *waUser, f *waFlow, a *Assertion) (*webauthn.Credential, error) {
+	if s.wa == nil {
+		return nil, ErrPasskeysUnavailable
+	}
 	parsed, err := protocol.ParseCredentialCreationResponseBytes(a.Credential)
 	if err != nil {
 		return nil, fmt.Errorf("%w: invalid credential", ErrBadRequest)
@@ -330,3 +356,9 @@ func (s *Service) createCredential(w *waUser, f *waFlow, a *Assertion) (*webauth
 	}
 	return cred, nil
 }
+
+// ErrPasskeysUnavailable is returned when public_url has no domain (WebAuthn needs one).
+var ErrPasskeysUnavailable = errors.New("passkeys are unavailable: public_url must use a domain name, not an IP address")
+
+// PasskeysAvailable reports whether WebAuthn is configured.
+func (s *Service) PasskeysAvailable() bool { return s.wa != nil }

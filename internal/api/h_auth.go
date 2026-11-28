@@ -28,7 +28,7 @@ func (s *Server) system(w http.ResponseWriter, r *http.Request) {
 	ssoOnly := s.o.Auth.BoolSetting(r.Context(), "security.sso_only", false)
 	writeJSON(w, http.StatusOK, systemInfo{
 		Version: buildinfo.Version, SSHHost: s.cfg.SSHHost(), JumpSuffix: s.cfg.JumpSuffix, PublicURL: s.cfg.PublicURL,
-		Providers: s.o.Auth.OIDC.Providers(), LocalLogin: !ssoOnly, PasskeyLogin: !ssoOnly,
+		Providers: s.o.Auth.OIDC.Providers(), LocalLogin: !ssoOnly, PasskeyLogin: !ssoOnly && s.o.Auth.PasskeysAvailable(),
 		SetupRequired: s.o.Auth.SetupRequired(r.Context()),
 	})
 }

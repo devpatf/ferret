@@ -139,6 +139,9 @@ func New(o Options) (*Service, error) {
 		return nil, err
 	}
 	s.wa = wa
+	if wa == nil {
+		s.log.Warn("passkeys disabled: public_url has no domain name (WebAuthn needs one)")
+	}
 	s.OIDC = newOIDC(s, o.HTTPClient)
 	return s, nil
 }
