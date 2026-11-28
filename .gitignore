@@ -20,3 +20,4 @@ master_key*
 *.swp
 /test/e2e/lab/.lab/
 /dist/
+/internal/webui/dist/app/
