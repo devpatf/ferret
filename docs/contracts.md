@@ -308,7 +308,13 @@ type Approvals interface {
 }
 ```
 For `Purpose == confirm`, only `req.UserID` may approve, and the approval requires a fresh passkey assertion
-or an SSO login not older than 2 minutes. URL format: `<public_url>/a/<CODE>`.
+or an SSO login not older than 2 minutes. For `Purpose == login` the approval requires a passkey
+assertion, or a session authenticated at most 5 minutes ago either locally with a second factor
+(password+TOTP login or re-auth, passkey) or by SSO. An SSO authentication only counts as fresh if the
+IdP asserted `auth_time` (SPA: `/auth/oidc/{p}/start?reauth=1&return_to=/a/<CODE>`). If the browser's
+address differs from the SSH source address, the user has to confirm the SSH source address
+explicitly (`acknowledge_source_ip`, §5); `security.require_same_ip` rejects such approvals outright.
+URL format: `<public_url>/a/<CODE>`.
 
 ### 4.6 jit (implemented by **api**), consumed by ssh for messages only
 
@@ -325,7 +331,10 @@ Authentication: cookie `ferret_session` (HttpOnly, Secure unless `dev`, SameSite
 pending_dual_control, internal`. Lists: `{"items":[…],"next_cursor":"…"}` with `?cursor=&limit=`.
 
 Roles: **admin** = configuration; **auditor** = audit, integrity, recordings, sessions (read), export;
-**user** = portal/profile; approvers are determined by policy `require_approval.approvers`. Admins see
+**user** = portal/profile; approvers are determined by policy `require_approval.approvers`. **admin and
+auditor are mutually exclusive** on one user (directly or via groups): requests that would combine them
+answer `400 bad_request`; an account that holds both anyway (e.g. via IdP groups) gets neither, and an IdP
+`role_map` result with both grants neither (high-severity `role.changed`, admins/auditors notified). Admins see
 recordings only if setting `security.admins_view_recordings` is true. Endpoints marked **R** require a
 re-auth within 10 minutes (`reauth_required` otherwise).
 
@@ -337,26 +346,26 @@ re-auth within 10 minutes (`reauth_required` otherwise).
 | POST | `/api/v1/auth/mfa` | `{mfa_token, totp?: "123456", webauthn?: <assertion JSON>}` → `Me` |
 | POST | `/api/v1/auth/webauthn/begin` | session; `{}` → `{public_key, flow_id}` (request options for the logged-in user, used for re-auth and approvals) |
 | POST | `/api/v1/auth/passkey/begin` | `{}` → WebAuthn request options (`{public_key:…, flow_id}`) |
-| POST | `/api/v1/auth/passkey/finish` | `{flow_id, credential}` → `Me` |
+| POST | `/api/v1/auth/passkey/finish` | `{flow_id, credential}` → `Me`. **Local accounts only**: passkeys of SSO accounts are rejected here (`401`) and only usable inside an SSO session (approvals, step-up) |
 | GET | `/auth/oidc/{provider}/start?return_to=&reauth=1` | → 302 to IdP |
 | GET | `/auth/oidc/{provider}/callback` | → 302 to `return_to` (same-origin path only) |
 | POST | `/auth/oidc/{provider}/backchannel-logout` | logout_token (form) |
 | POST | `/api/v1/auth/logout` | → 204 |
-| POST | `/api/v1/auth/reauth` | `{password?, totp?, webauthn?}` → `Me` (local) ; SSO users use `/auth/oidc/{p}/start?reauth=1` |
+| POST | `/api/v1/auth/reauth` | `{password?, totp?, webauthn?}` → `Me` (local) ; SSO users use `/auth/oidc/{p}/start?reauth=1` (the IdP must return a fresh `auth_time`, otherwise the callback redirects to `/login?error=reauth_not_fresh`) |
 | GET | `/api/v1/me` | → `Me = {user:User, groups:[], roles:[], method, auth_time, csrf_token, mfa:{totp:bool, passkeys:int}, approver: bool, mfa_enrollment_required: bool}` |
 | GET/POST/DELETE | `/api/v1/me/keys[/{id}]` | POST `{public_key, comment, expires_at?, sso_freshness_days?}` → SSHKey |
 | GET | `/api/v1/me/mfa` | → `[{id, kind, name, created_at, last_used_at}]` |
-| POST | `/api/v1/me/mfa/totp/begin` → `{secret, otpauth_url, enroll_id}`; `/totp/finish` `{enroll_id, code}` | |
-| POST | `/api/v1/me/mfa/webauthn/begin` → options+`flow_id`; `/webauthn/finish` `{flow_id, name, credential}` | |
+| POST | `/api/v1/me/mfa/totp/begin` **R** → `{secret, otpauth_url, enroll_id}`; `/totp/finish` **R** `{enroll_id, code}` | **R** does not apply to MFA-enrollment sessions |
+| POST | `/api/v1/me/mfa/webauthn/begin` **R** → options+`flow_id`; `/webauthn/finish` **R** `{flow_id, name, credential}` | **R** does not apply to MFA-enrollment sessions |
 | DELETE | `/api/v1/me/mfa/{id}` **R** | |
-| GET/POST/DELETE | `/api/v1/me/tokens[/{id}]` **R**(POST) | POST `{name, scopes[], expires_in}` → `{token:{…}, secret:"fer_…"}` (secret once). Scopes: `read, targets:write, policies:write, users:write, audit:read, audit:export, requests:decide, cli`; a token never exceeds its user's roles and never satisfies **R** |
+| GET/POST/DELETE | `/api/v1/me/tokens[/{id}]` **R**(POST) | POST `{name, scopes[], expires_in}` → `{token:{…}, secret:"fer_…"}` (secret once). Scopes: `read, targets:write, policies:write, users:write, audit:read, audit:export, requests:decide, metrics` (`cli` is rejected with `400`: it is only issued by `ferret login`, 8 h); a token never exceeds its user's roles and never satisfies **R** |
 | GET | `/api/v1/me/ssh-config` | → `text/plain` ssh_config snippet + known_hosts line |
 
 `<assertion JSON>` everywhere is `{flow_id, credential}` where `credential` is the
 `PublicKeyCredential` JSON (`id, rawId, type, response:{authenticatorData, clientDataJSON, signature, userHandle}`,
 base64url) and `flow_id` comes from the matching `…/begin` call.
 
-**MFA enrollment:** a local admin without a second factor gets a restricted session after the password
+**MFA enrollment:** a local admin or auditor without a second factor gets a restricted session after the password
 step (`Me.mfa_enrollment_required = true`). That session may only call `GET /api/v1/me`, `/api/v1/me/mfa/*`
 (begin/finish) and `POST /api/v1/auth/logout`; everything else returns `403 mfa_required`. Finishing an
 enrollment upgrades the session (new cookie, new CSRF token, returned as `Me`).
@@ -368,13 +377,15 @@ enrollment upgrades the session (new cookie, new CSRF token, returned as `Me`).
 | POST | `/api/v1/setup/finish` | `{token, setup_id, password, totp?: "123456", webauthn?: <assertion of a *registration*: {flow_id, credential}>}` → `Me` (creates the first admin, logs in) |
 
 The setup token is printed in the server log as `<public_url>/setup?token=…` (web route `/setup`).
+While `setup_required` is true, SSO logins are rejected (`/auth/oidc/{p}/start` and the callback redirect
+to `/login?error=…`) so that no SSO user can be provisioned before the first local administrator exists.
 
 ### Portal
 | GET | `/api/v1/my/targets` | → list of `{target:{id,name,description,tags}, logins:[], access:"allowed"\|"approval"\|"mfa", policy, ssh_command, jump_command, grant_until?}` |
 | GET/POST | `/api/v1/my/requests` | POST `{target, login, duration:"2h", reason}` → AccessRequest |
 | POST | `/api/v1/my/requests/{id}/cancel` | |
 | GET | `/api/v1/approvals/{code}` | → `{id, purpose, code, status, source_ip, client_version, target, login, key_fp, via, expires_at, user?:{name}, same_ip}` (logged-in user only; for confirm only the bound user, others get 404; `status`: pending\|approved\|denied\|expired\|canceled; code is case-insensitive, dash optional) |
-| POST | `/api/v1/approvals/{code}/approve` | `{webauthn?: <assertion JSON>}` → 204 / `reauth_required` (confirm: needs the assertion — from `/api/v1/auth/webauthn/begin` — or an SSO login ≤ 2 min old) |
+| POST | `/api/v1/approvals/{code}/approve` | `{webauthn?: <assertion JSON>, acknowledge_source_ip?: "203.0.113.9"}` → 204 / `403 reauth_required` (confirm: needs the assertion — from `/api/v1/auth/webauthn/begin` — or an SSO login ≤ 2 min old; login: the assertion, or a password+second-factor/passkey authentication or an SSO login with IdP `auth_time` ≤ 5 min old, see §4.5) / `400 bad_request` when `same_ip` is false and `acknowledge_source_ip` is missing or differs from the approval's `source_ip` (login only; the SPA shows the SSH source address and lets the user type or confirm it) |
 | POST | `/api/v1/approvals/{code}/deny` | → 204 (alerts admins: "this wasn't me") |
 
 ### Requests & tickets
@@ -406,16 +417,43 @@ The setup token is printed in the server log as `<public_url>/setup?token=…` (
 | CRUD | `/api/v1/targets[/{id}]` | Target JSON (+ `secret` write-only field for key/password auth, `secret_set: bool` in responses) |
 | POST | `/api/v1/targets/{id}/test` | → sshd.TargetTest |
 | POST | `/api/v1/targets/{id}/pin` | `{fingerprint}` (must equal the last test result) |
-| CRUD | `/api/v1/users[/{id}]`, PUT `/api/v1/users/{id}/roles` `{roles:[]}`, POST `/api/v1/users/{id}/disable` \| `/enable` | User + `roles, groups`; POST/PATCH `{name, email, display_name, password?, break_glass?}`; DELETE **R**; disable revokes certs, kills sessions |
-| CRUD | `/api/v1/groups[/{id}]`, PUT `/members` `{user_ids}`, PUT `/roles` `{roles}` | Group = `{id, name, source, idp_ref, members:[user ids], roles:[], managed_by}`; IdP groups are read-only (409) |
-| GET | `/api/v1/identity-providers`, `/api/v1/identity-providers/{id}/preview?user=` | read-only (from config) |
+| CRUD | `/api/v1/users[/{id}]`, PUT `/api/v1/users/{id}/roles` `{roles:[]}`, POST `/api/v1/users/{id}/disable` \| `/enable` | User + `roles, groups`; POST/PATCH `{name, email, display_name, password?, break_glass?}`; DELETE **R**; disable revokes certs, kills SSH and web sessions, deletes API tokens; a password change ends the user's web sessions (except the caller's own) and API tokens; **privileged changes** (below) |
+| CRUD | `/api/v1/groups[/{id}]`, PUT `/members` `{user_ids}`, PUT `/roles` `{roles}` | Group = `{id, name, source, idp_ref, members:[user ids], roles:[], managed_by}`; IdP groups are read-only (409); **privileged changes** (below) |
+| GET | `/api/v1/identity-providers`, `/api/v1/identity-providers/{id}/preview?user=` | read-only (from config); preview mapping additionally has `email_verified` |
 | CRUD | `/api/v1/policies[/{id}]` | core.Policy; validated by `policy.Validate` |
 | POST | `/api/v1/policies/simulate` | `{user, target, login, action, forward_dest?, source_ip?, at?}` → core.Decision (with trace) |
-| GET/PATCH | `/api/v1/settings` | GET → `{key: value, …}` for every key of §6 (secrets as `"secret_set": true`); PATCH `{key: value, …}` (+ optional `"_reason"`) → 200 settings, or `202 {proposal, proposals:[…]}` when gated keys need dual control (other keys are applied) |
-| GET | `/api/v1/dual-control?status=` ; POST `/api/v1/dual-control/{id}/approve\|reject` `{comment}` | admin/auditor, not the proposer. Proposal: `{id, key, change:{before, after}, reason, proposer_id, proposer_name, status, created_at, expires_at, decided_by?, decided_by_name?, decided_at?, comment?}` |
+| GET/PATCH | `/api/v1/settings` | GET → `{key: value, …}` for every key of §6 (secrets as `"secret_set": true`); PATCH `{key: value, …}` (+ optional `"_reason"`) → 200 settings, or `202 {proposal, proposals:[…]}` when gated keys need dual control (other keys are applied). Re-auth is per key (§6), not per endpoint: if any changed key needs it the whole request answers `403 reauth_required` and nothing is applied |
+| GET | `/api/v1/dual-control?status=` ; POST `/api/v1/dual-control/{id}/approve` **R** \| `/reject` `{comment}` | admin/auditor, not the proposer (approve: see "different person" below, `403 forbidden` otherwise). Proposal: `{id, key, change:{before, after, subject?, staff_changes?}, reason, proposer_id, proposer_name, status, created_at, expires_at, decided_by?, decided_by_name?, decided_at?, comment?}` |
 | GET | `/api/v1/ca/target.pub`, `/api/v1/ca/host.pub` | public, `text/plain` authorized_keys line (for provisioning targets) |
 | GET | `/api/v1/ca` | → `{user_ca, host_ca, target_ca, known_hosts_line}` ; POST `/api/v1/ca/rotate` **R** `{which}` |
 | GET/PUT | `/api/v1/audit/sinks` **R**(PUT) | SinkConfig[] (gated) |
+
+**Privileged changes** (separation of duties, spec §9.7): granting or revoking `admin`/`auditor` – via
+PUT `/users/{id}/roles`, PUT `/groups/{id}/roles` (any staff role on a group, even without members) or
+PUT `/groups/{id}/members` (members gaining/losing a staff role through the group) – and resetting the
+password of another admin/auditor via PATCH `/users/{id}` `{password}`; deleting a staff account (DELETE
+`/users/{id}`) or a group carrying a staff role (DELETE `/groups/{id}`). Disabling a staff account stays
+immediate (protective) but is always high-severity and notified:
+- with `security.dual_control` on they are not applied but answer `202 {proposal, proposals:[proposal]}`
+  (PATCH `/users/{id}` additionally returns `user`; its other fields are applied). Proposal keys:
+  `user.roles:<user id>`, `group.roles:<group id>`, `group.members:<group id>`, `user.password:<user id>`,
+  `user.delete:<user id>`, `group.delete:<group id>`;
+  `change` = `{before, after, subject: "roles of user bob", staff_changes: [{user_id, name, before, after}]}`
+  (passwords redacted). Optional `?reason=` is stored with the proposal.
+- with dual control off they need a re-auth within 10 minutes (`403 reauth_required`; API tokens never
+  qualify, so `ferret apply` cannot change staff roles then).
+- either way they emit high-severity events and notify all auditors.
+Changing one's **own** password via PATCH `/users/{self}` needs a re-auth (**R**).
+**Different person:** a proposal can only be approved by an admin/auditor who is not the proposer, was
+not created by the proposer and was never granted a staff role by the proposer – and vice versa (the
+proposer was not created/promoted by the approver) – and is not one of the accounts the change is about.
+
+**IdP groups** are namespaced by the provider: an IdP group `db-team` of provider `corp` becomes the Ferret
+group `corp:db-team` (source `idp`; also in `Me.groups` and for policy subjects), unless the provider's
+`group_map` maps it explicitly (then the mapped name is used and unmapped groups are ignored).
+`allowed_groups` and `role_map` keep using the raw IdP group names. When a token refresh returns no ID
+token, `allowed_groups` and the mappings are re-checked via the userinfo endpoint; if that fails, the
+session is ended.
 
 Objects with `managed_by: "file"` (created by `ferret apply`) can only be changed with a bearer token
 that sends `managed_by: "file"` (body; for DELETE the query `?managed_by=file`); cookie sessions get
@@ -427,18 +465,24 @@ Role details (implementation, see `docs/openapi.yaml`): `GET /settings`, `/ca`, 
 auditors). `/sessions/{id}/live` follows the same rule as recordings (auditors; admins only with
 `security.admins_view_recordings`). `POST /requests/{id}/decide` is only for the policy's approvers (admins
 see all requests but decide only if they are approvers). `POST /users` accepts `source: "oidc:<provider>"` to
-pre-provision an SSO user. `PUT /audit/sinks?reason=` and PATCH `/settings` `_reason` are stored with
+pre-provision an SSO user, optionally with `subject: "<IdP sub>"`. A pre-provisioned user is linked to
+the first SSO login with that subject; without a subject only if the admin set `email` and the IdP
+asserts exactly that address with `email_verified: true` – never by name alone (otherwise the login is
+rejected as a name conflict). The local part of `email` is used as the user name (when the username
+claim is missing) only if `email_verified` is true. Policies: `$user` never expands to a reserved login
+(config `reserved_logins`, default `root, toor, admin, administrator`). `PUT /audit/sinks?reason=` and PATCH `/settings` `_reason` are stored with
 dual-control proposals. `GET /readyz` → `{ready, db, audit_delivery}`.
 
 ### CLI login
 | GET | `/cli/login?port=&state=&code_challenge=&code_challenge_method=S256` | browser; redirects to `/login?return_to=…` if not logged in, else serves the SPA consent page |
 | POST | `/api/v1/cli/authorize` | session; `{port, state, code_challenge, code_challenge_method}` → `{redirect_url}` (`http://127.0.0.1:<port>/callback?code=&state=`, the SPA navigates there) |
 | POST | `/api/v1/cli/exchange` | `{code, code_verifier, public_key}` → `{certificate, valid_before, token, token_expires_at, ssh_host, jump_suffix, known_hosts_line, user}` (token: scope `cli`, 8h) |
-| POST | `/api/v1/certs/user` | bearer (`cli`) `{public_key}` → `{certificate, valid_before}` |
+| POST | `/api/v1/certs/user` | bearer (`cli`) `{public_key}` → `{certificate, valid_before}`; for SSO users the last SSO login must be ≤ 12 h old (`403 reauth_required` → run `ferret login`). `ferret login` tokens of a user are revoked by an IdP back-channel logout or a failed revalidation |
 
 ### Streams & ops
 | GET (SSE) | `/api/v1/events` | `event: session.started\|session.ended\|request.created\|request.decided\|integrity\|audit` `data: <json>`; filtered by role |
-| GET | `/healthz`, `/readyz`, `/metrics` | |
+| GET | `/healthz`, `/readyz` | public |
+| GET | `/metrics` | Prometheus; served on `listen.metrics` if configured (then `404` here), otherwise only for admins/auditors (session, or a token with scope `metrics`) |
 
 The SPA is served for every other `GET` path (history routing). Web routes: `/login`, `/a/:code`,
 `/targets`, `/terminal`, `/requests`, `/sessions`, `/sessions/:id`, `/audit`, `/audit/:seq`, `/integrity`,
@@ -449,18 +493,23 @@ The SPA is served for every other `GET` path (history routing). Web routes: `/lo
 
 | Key | Type | Default | Gated (dual control) |
 |---|---|---|---|
-| `security.sso_only` | bool | false | no |
+| `security.sso_only` | bool | false | yes (turning it **off**) |
 | `security.dual_control` | bool | false | yes (turning it **off**) |
 | `security.admins_view_recordings` | bool | false | yes (turning it on) |
-| `security.require_same_ip` | bool | false | no |
-| `security.browser_login` | bool | true | no |
+| `security.require_same_ip` | bool | false | yes (turning it **off**) |
+| `security.browser_login` | bool | true | yes (turning it **on**) |
 | `retention.recordings_days` | int | 90 | yes (shortening) |
 | `retention.audit_days` | int | 365 | yes (shortening) |
-| `audit.sinks` | SinkConfig[] | [] | yes (removing/disabling/marking not required) |
-| `audit.tsa_url` | string | "" | no |
-| `notify.webhooks` | `[{id,url,secret_enc,events[]}]` | [] | no |
-| `notify.ntfy` | `{url, topic, token_enc}` | null | no |
+| `audit.sinks` | SinkConfig[] | [] | yes (removing/disabling/marking not required; changing `kind` or `options` – destination, credentials – of an enabled or required sink) |
+| `audit.tsa_url` | string | "" | yes (removing or changing a configured URL) |
+| `notify.webhooks` | `[{id,url,secret_enc,events[]}]` (URLs to link-local/metadata addresses such as 169.254.0.0/16, fe80::/10, fd00:ec2::254 are rejected, also after DNS resolution; private and loopback ranges are allowed) | [] | yes (removing a webhook or changing its URL) |
+| `notify.ntfy` | `{url, topic, token_enc}` | null | yes (removing it or changing URL/topic) |
 | `ssh.banner` | string | config | no |
+
+Changing any key except `ssh.banner` needs a re-auth (**R**), through every endpoint that changes it
+(`PATCH /settings`, `PUT /audit/sinks`). A gated (weakening) change is a dual-control proposal when
+`security.dual_control` is on; when it is off it is applied, but always emits a high-severity
+`config.changed` (`weakening: true`) and notifies all auditors.
 
 ## 7. Embedding the SPA
 

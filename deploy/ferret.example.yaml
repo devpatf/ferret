@@ -11,6 +11,7 @@ data_dir: /var/lib/ferret
 master_key_file: /run/secrets/ferret_master_key   # create with: ferret admin init
 jump_suffix: .ferret
 egress_ips: ["198.51.100.20"]   # source-address in target certificates (optional)
+# reserved_logins: [root, toor, admin, administrator]   # "$user" in policies never expands to these (default)
 oidc:
   - id: corp
     name: Example SSO
@@ -18,6 +19,8 @@ oidc:
     client_id: ferret
     client_secret_file: /run/secrets/oidc_corp
     groups_claim: groups
+    # IdP groups become Ferret groups "corp:<group>"; group_map maps them explicitly instead:
+    # group_map: {db-team: dba}
     role_map:
       ferret-admins: admin
       ferret-auditors: auditor

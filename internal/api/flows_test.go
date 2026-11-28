@@ -173,6 +173,11 @@ func TestApprovals(t *testing.T) {
 	if r.Code != 200 || view.SourceIP != "203.0.113.9" || !view.SameIP || view.Target != "db01" {
 		t.Fatalf("view: %d %+v", r.Code, view)
 	}
+	// a password-only session is not enough to approve a login (M2)
+	if r = bc.do("POST", "/api/v1/approvals/"+la.Code+"/approve", nil); r.Code != 403 || r.errCode() != CodeReauth {
+		t.Fatalf("approve with a password-only session: %d %s", r.Code, r.Body)
+	}
+	h.enrollTOTP(bc, "bob")
 	done := make(chan *core.Identity, 1)
 	go func() { id, _ := ap.Wait(ctx, la.ID); done <- id }()
 	if r = bc.do("POST", "/api/v1/approvals/"+la.Code+"/approve", nil); r.Code != 204 {
@@ -292,6 +297,12 @@ func TestPasskeyRegistrationLoginAndConfirm(t *testing.T) {
 // ---------- OIDC ----------
 
 func oidcHarness(t *testing.T, idp *authtest.IdP) *harness {
+	h := oidcHarnessNoSetup(t, idp)
+	h.user("admin0", core.RoleAdmin) // first-run setup done (SSO logins are rejected before)
+	return h
+}
+
+func oidcHarnessNoSetup(t *testing.T, idp *authtest.IdP) *harness {
 	return newHarness(t, func(c *config.Config) {
 		c.OIDC = []config.OIDCProvider{{ID: "corp", Name: "Corp SSO", Issuer: idp.Issuer(), ClientID: idp.ClientID, ClientSecret: idp.ClientSecret,
 			Scopes: []string{"openid", "profile", "email", "groups"}, GroupsClaim: "groups", UsernameClaim: "preferred_username",
@@ -337,7 +348,7 @@ func TestOIDCLoginMappingAndLogout(t *testing.T) {
 	var me map[string]any
 	r := c.do("GET", "/api/v1/me", nil)
 	r.json(&me)
-	if r.Code != 200 || me["method"] != core.AuthOIDC || !contains(toStrings(me["groups"]), "db-team") || !contains(toStrings(me["roles"]), core.RoleAuditor) {
+	if r.Code != 200 || me["method"] != core.AuthOIDC || !contains(toStrings(me["groups"]), "corp:db-team") || !contains(toStrings(me["roles"]), core.RoleAuditor) {
 		t.Fatalf("me: %d %v", r.Code, me)
 	}
 	u := mustUser(h, "alice")

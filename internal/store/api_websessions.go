@@ -98,6 +98,16 @@ func (s *Store) DeleteUserWebSessions(ctx context.Context, userID string) (int, 
 	return int(n), nil
 }
 
+// DeleteUserWebSessionsExcept logs a user out everywhere except the session keepHash.
+func (s *Store) DeleteUserWebSessionsExcept(ctx context.Context, userID, keepHash string) (int, error) {
+	res, err := s.DB.ExecContext(ctx, `DELETE FROM web_sessions WHERE user_id=? AND id_hash<>?`, userID, keepHash)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
 // DeleteWebSessionsByOIDC removes sessions of an OIDC provider by sid (if non-empty) or by user.
 // Returns the user ids of the removed sessions.
 func (s *Store) DeleteWebSessionsByOIDC(ctx context.Context, provider, sid, userID string) ([]string, error) {

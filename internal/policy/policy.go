@@ -31,6 +31,27 @@ const DefaultExecOutput = core.ByteSize(1 << 20)
 type Engine struct {
 	Src Source
 	Now func() time.Time
+	// ReservedLogins are never produced by "$user" in allow rules (nil = DefaultReservedLogins), so
+	// an IdP account named e.g. "root" does not get the root login through "$user". Explicit
+	// logins in a rule are unaffected; deny rules still match "$user".
+	ReservedLogins []string
+}
+
+// DefaultReservedLogins is the default for Engine.ReservedLogins.
+var DefaultReservedLogins = []string{"root", "toor", "admin", "administrator"}
+
+// userLogin returns the login "$user" stands for in allow rules ("" if the name is reserved).
+func (e *Engine) userLogin(name string) string {
+	reserved := e.ReservedLogins
+	if reserved == nil {
+		reserved = DefaultReservedLogins
+	}
+	for _, r := range reserved {
+		if strings.EqualFold(r, name) {
+			return ""
+		}
+	}
+	return name
 }
 
 func New(src Source) *Engine { return &Engine{Src: src, Now: time.Now} }
@@ -101,7 +122,7 @@ func (e *Engine) Authorize(ctx context.Context, q core.AccessQuery) (*core.Decis
 		if !p.Enabled || p.Effect != core.EffectAllow {
 			continue
 		}
-		if !matchSubjects(p.Subjects, q.Identity) || !matchTarget(p.Targets, q.Target) || !matchLogin(p.Logins, q.Login, q.Identity.UserName) {
+		if !matchSubjects(p.Subjects, q.Identity) || !matchTarget(p.Targets, q.Target) || !matchLogin(p.Logins, q.Login, e.userLogin(q.Identity.UserName)) {
 			d.Trace = append(d.Trace, core.TraceStep{Policy: p.Name, Effect: p.Effect, Matched: false})
 			continue
 		}
@@ -221,7 +242,9 @@ func (e *Engine) Logins(ctx context.Context, id *core.Identity, t *core.Target) 
 		}
 		for _, l := range p.Logins {
 			if l == "$user" {
-				l = id.UserName
+				if l = e.userLogin(id.UserName); l == "" {
+					continue
+				}
 			}
 			if !seen[l] {
 				seen[l] = true
@@ -338,7 +361,7 @@ func matchTarget(sel core.TargetSelector, t *core.Target) bool {
 
 func matchLogin(logins []string, login, user string) bool {
 	for _, l := range logins {
-		if l == "*" || l == login || (l == "$user" && login == user) {
+		if l == "*" || l == login || (l == "$user" && user != "" && login == user) {
 			return true
 		}
 	}

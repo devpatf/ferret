@@ -20,7 +20,13 @@ import (
 const TokenPrefix = "fer_"
 
 // Scopes of API tokens (spec §11, contracts §5).
-var Scopes = []string{"read", "targets:write", "policies:write", "users:write", "audit:read", "audit:export", "requests:decide", "cli"}
+var Scopes = []string{"read", "targets:write", "policies:write", "users:write", "audit:read", "audit:export", "requests:decide", ScopeMetrics, ScopeCLI}
+
+// ScopeMetrics allows scraping /metrics (tokens of admins and auditors).
+const ScopeMetrics = "metrics"
+
+// ScopeCLI is the scope of `ferret login` tokens (never issued via /me/tokens).
+const ScopeCLI = "cli"
 
 // principal is the authenticated caller of a request.
 type principal struct {
@@ -52,6 +58,7 @@ func (s *Server) identify(next http.Handler) http.Handler {
 			sess, err := s.o.Auth.Authenticate(r.Context(), c.Value, p.ip)
 			if err == nil {
 				p.sess, p.user, p.id = sess, sess.User, sess.Identity
+				stripConflictingStaff(p.id)
 			} else {
 				p.authErr = err
 				http.SetCookie(w, s.o.Auth.Cookie("", -1))
@@ -83,6 +90,7 @@ func (s *Server) identifyToken(ctx context.Context, p *principal, h string) {
 		return
 	}
 	id.TokenID, id.Scopes, id.SourceIP = t.ID, t.Scopes, p.ip
+	stripConflictingStaff(id)
 	if t.LastUsedAt == nil || s.now().Sub(*t.LastUsedAt) > time.Minute {
 		s.st.TouchAPIToken(ctx, t.ID, s.now())
 	}
@@ -140,7 +148,7 @@ func (s *Server) guard(a access) func(http.Handler) http.Handler {
 					return
 				}
 			}
-			if a.reauth {
+			if a.reauth && !(a.enroll && p.sess != nil && p.sess.Enrollment()) {
 				if p.sess == nil {
 					writeErr(w, http.StatusForbidden, CodeReauth, "this action requires an interactive re-authentication")
 					return

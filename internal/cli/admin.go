@@ -207,8 +207,8 @@ func adminUserCmd() *cobra.Command {
 			if generated != "" {
 				fmt.Fprintf(cmd.OutOrStdout(), "Initial password (shown once): %s\n", generated)
 			}
-			if asAdmin {
-				fmt.Fprintln(cmd.OutOrStdout(), "Administrators must enroll TOTP or a passkey at their first web login.")
+			if asAdmin || asAuditor {
+				fmt.Fprintln(cmd.OutOrStdout(), "Administrators and auditors must enroll TOTP or a passkey at their first web login.")
 			}
 			return nil
 		},
@@ -291,6 +291,9 @@ func adminCreateUser(ctx context.Context, env *adminEnv, name, email, pw string,
 		return "", fmt.Errorf("user %q already exists", name)
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return "", err
+	}
+	if containsStr(roles, core.RoleAdmin) && containsStr(roles, core.RoleAuditor) {
+		return "", errStaffExclusive
 	}
 	generated := ""
 	if pw == "" {
@@ -380,6 +383,19 @@ func adminRole(ctx context.Context, env *adminEnv, name, op, role string) error 
 	sev := audit.SevNotice
 	if role == core.RoleAdmin || role == core.RoleAuditor {
 		sev = audit.SevHigh
+		if op == "add" {
+			cur, err := env.st.UserRoles(ctx, u.ID)
+			if err != nil {
+				return err
+			}
+			other := core.RoleAuditor
+			if role == core.RoleAuditor {
+				other = core.RoleAdmin
+			}
+			if containsStr(cur, other) {
+				return errStaffExclusive
+			}
+		}
 	}
 	if err := env.emit(ctx, audit.TRoleChanged, sev, u, map[string]any{"action": op, "role": role, "via": "cli"}); err != nil {
 		return err
@@ -389,6 +405,8 @@ func adminRole(ctx context.Context, env *adminEnv, name, op, role string) error 
 	}
 	return env.st.UnbindRole(ctx, role, "user", u.ID)
 }
+
+var errStaffExclusive = errors.New("the roles admin and auditor are mutually exclusive")
 
 func containsStr(s []string, v string) bool {
 	for _, x := range s {

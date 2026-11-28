@@ -99,6 +99,7 @@ func New(o Options) (*Server, error) {
 	}
 	if o.Policy == nil {
 		o.Policy = policy.New(o.Store)
+		o.Policy.ReservedLogins = o.Config.ReservedLogins
 	}
 	if o.Approvals == nil {
 		o.Approvals = auth.NewApprovals(o.Auth)
@@ -208,10 +209,13 @@ func (s *Server) routes() http.Handler {
 		g(enroll).Post("/auth/logout", s.logout)
 		g(access{enroll: true, scopes: []string{"read", "cli"}}).Get("/me", s.me)
 		g(enroll).Get("/me/mfa", s.listMFA)
-		g(enroll).Post("/me/mfa/totp/begin", s.totpBegin)
-		g(enroll).Post("/me/mfa/totp/finish", s.totpFinish)
-		g(enroll).Post("/me/mfa/webauthn/begin", s.waRegBegin)
-		g(enroll).Post("/me/mfa/webauthn/finish", s.waRegFinish)
+		// adding a factor needs a re-auth (a stolen cookie must not yield a permanent passkey);
+		// MFA-enrollment sessions are exempt (they were just created by the password step)
+		addFactor := access{enroll: true, reauth: true}
+		g(addFactor).Post("/me/mfa/totp/begin", s.totpBegin)
+		g(addFactor).Post("/me/mfa/totp/finish", s.totpFinish)
+		g(addFactor).Post("/me/mfa/webauthn/begin", s.waRegBegin)
+		g(addFactor).Post("/me/mfa/webauthn/finish", s.waRegFinish)
 		g(access{reauth: true}).Delete("/me/mfa/{id}", s.deleteMFA)
 
 		g(session).Post("/auth/reauth", s.reauth)
@@ -305,7 +309,7 @@ func (s *Server) routes() http.Handler {
 		g(staff).Get("/settings", s.getSettings)
 		g(access{roles: []string{core.RoleAdmin}}).Patch("/settings", s.patchSettings)
 		g(access{roles: []string{core.RoleAuditor, core.RoleAdmin}}).Get("/dual-control", s.listProposals)
-		g(access{roles: []string{core.RoleAuditor, core.RoleAdmin}}).Post("/dual-control/{id}/approve", s.approveProposal)
+		g(access{roles: []string{core.RoleAuditor, core.RoleAdmin}, reauth: true}).Post("/dual-control/{id}/approve", s.approveProposal)
 		g(access{roles: []string{core.RoleAuditor, core.RoleAdmin}}).Post("/dual-control/{id}/reject", s.rejectProposal)
 		g(staff).Get("/ca", s.getCA)
 		g(access{roles: []string{core.RoleAdmin}, reauth: true}).Post("/ca/rotate", s.rotateCA)

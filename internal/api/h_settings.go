@@ -18,6 +18,7 @@ import (
 
 	"github.com/devpatf/ferret/internal/audit"
 	"github.com/devpatf/ferret/internal/auth"
+	"github.com/devpatf/ferret/internal/config"
 	"github.com/devpatf/ferret/internal/ids"
 	"github.com/devpatf/ferret/internal/notify"
 	"github.com/devpatf/ferret/internal/store"
@@ -48,6 +49,9 @@ type settingDef struct {
 	gated func(before, after any) bool
 	// integrity marks integrity-relevant settings (auditors are always notified).
 	integrity bool
+	// noReauth: changing the key does not need a re-auth (every other key does, whichever endpoint
+	// changes it).
+	noReauth bool
 }
 
 func boolSetting(def bool) settingDef {
@@ -121,12 +125,17 @@ func (s *Server) settingDefs() map[string]settingDef {
 		}
 		return b, nil
 	}
+	ssoOnly.gated = func(b, a any) bool { return toBool(b) && !toBool(a) }
+	sameIP := boolSetting(false)
+	sameIP.gated = func(b, a any) bool { return toBool(b) && !toBool(a) }
+	browserLogin := boolSetting(true)
+	browserLogin.gated = func(b, a any) bool { return !toBool(b) && toBool(a) }
 	return map[string]settingDef{
 		KeySSOOnly:          ssoOnly,
 		KeyDualControl:      dual,
 		KeyAdminsRecordings: adminsRec,
-		KeyRequireSameIP:    boolSetting(false),
-		KeyBrowserLogin:     boolSetting(true),
+		KeyRequireSameIP:    sameIP,
+		KeyBrowserLogin:     browserLogin,
 		KeyRetentionRec:     daysSetting(90),
 		KeyRetentionAudit:   daysSetting(365),
 		KeySinks:            {def: []SinkConfig{}, integrity: true, parse: parseSinks, gated: sinksWeakened},
@@ -141,10 +150,10 @@ func (s *Server) settingDefs() map[string]settingDef {
 				}
 			}
 			return v, nil
-		}},
-		notify.KeyWebhooks: {def: []notify.Webhook{}, parse: parseWebhooks},
-		notify.KeyNtfy:     {def: nil, parse: parseNtfy},
-		KeyBanner: {def: s.cfg.Banner, parse: func(_ *Server, _ *http.Request, raw json.RawMessage, _ any) (any, error) {
+		}, gated: func(b, a any) bool { bs, _ := b.(string); as, _ := a.(string); return bs != "" && as != bs }},
+		notify.KeyWebhooks: {def: []notify.Webhook{}, parse: parseWebhooks, gated: webhooksWeakened},
+		notify.KeyNtfy:     {def: nil, parse: parseNtfy, gated: ntfyWeakened},
+		KeyBanner: {def: s.cfg.Banner, noReauth: true, parse: func(_ *Server, _ *http.Request, raw json.RawMessage, _ any) (any, error) {
 			var v string
 			if err := json.Unmarshal(raw, &v); err != nil || len(v) > 4096 {
 				return nil, badRequest("expected a string (max 4 KiB)")
@@ -257,7 +266,8 @@ func parseSinks(_ *Server, _ *http.Request, raw json.RawMessage, cur any) (any, 
 	return in, nil
 }
 
-// sinksWeakened: a sink removed, disabled or no longer required.
+// sinksWeakened: a sink removed, disabled or no longer required, or the kind or options
+// (destination, credentials, …) of an enabled sink changed.
 func sinksWeakened(b, a any) bool {
 	after := map[string]SinkConfig{}
 	for _, sc := range a.([]SinkConfig) {
@@ -268,8 +278,42 @@ func sinksWeakened(b, a any) bool {
 		if !ok || (sc.Enabled && !n.Enabled) || (sc.Required && !n.Required) {
 			return true
 		}
+		if (sc.Enabled || sc.Required) && (sc.Kind != n.Kind || !reflect.DeepEqual(toJSONValue(nonNilMap(sc.Options)), toJSONValue(nonNilMap(n.Options)))) {
+			return true
+		}
 	}
 	return false
+}
+
+func nonNilMap(m map[string]any) map[string]any {
+	if m == nil {
+		return map[string]any{}
+	}
+	return m
+}
+
+// webhooksWeakened: an existing webhook removed or redirected to another URL.
+func webhooksWeakened(b, a any) bool {
+	after := map[string]notify.Webhook{}
+	for _, h := range a.([]notify.Webhook) {
+		after[h.ID] = h
+	}
+	for _, h := range b.([]notify.Webhook) {
+		if n, ok := after[h.ID]; !ok || n.URL != h.URL {
+			return true
+		}
+	}
+	return false
+}
+
+// ntfyWeakened: ntfy removed or redirected (URL or topic).
+func ntfyWeakened(b, a any) bool {
+	bn, _ := b.(*notify.Ntfy)
+	an, _ := a.(*notify.Ntfy)
+	if bn == nil || bn.URL == "" {
+		return false
+	}
+	return an == nil || an.URL != bn.URL || an.Topic != bn.Topic
 }
 
 // current reads the stored value of key (typed) or its default.
@@ -403,6 +447,16 @@ func (s *Server) changeSettings(r *http.Request, body map[string]json.RawMessage
 		}
 		changes = append(changes, change{k, cur, v, d})
 	}
+	// re-auth is a property of the key, not of the endpoint (PATCH /settings and PUT /audit/sinks
+	// apply the same rules); it is checked for all keys before anything is applied
+	for _, c := range changes {
+		if c.def.noReauth {
+			continue
+		}
+		if p := pr(r); p.sess == nil || !s.o.Auth.FreshAuth(p.sess, config.ReauthWindow) {
+			return nil, fmt.Errorf("%w: changing %s requires a re-authentication", auth.ErrReauthRequired, c.key)
+		}
+	}
 	dualOn := toBool(s.current(r, KeyDualControl, defs[KeyDualControl]))
 	var proposals []*store.Proposal
 	for _, c := range changes {
@@ -425,7 +479,7 @@ func (s *Server) changeSettings(r *http.Request, body map[string]json.RawMessage
 func (s *Server) applySetting(r *http.Request, key string, before, after any, d settingDef, p *store.Proposal) error {
 	weakening := d.gated != nil && d.gated(before, after)
 	sev := audit.SevNotice
-	if d.integrity {
+	if d.integrity || weakening {
 		sev = audit.SevHigh
 	}
 	data := map[string]any{"key": key, "diff": map[string]any{"before": Redact(toJSONValue(before)), "after": Redact(toJSONValue(after))}, "weakening": weakening}
@@ -444,19 +498,29 @@ func (s *Server) applySetting(r *http.Request, key string, before, after any, d 
 	if err != nil {
 		return err
 	}
-	if d.integrity {
+	if d.integrity || weakening {
 		by := pr(r).id.UserName
 		if p != nil {
 			by = p.ProposerName + " (approved by " + by + ")"
 		}
-		s.notifyAuditors(r, audit.TConfigChanged, "Integrity-relevant setting changed: "+key, fmt.Sprintf("%s changed %s.", by, key))
+		title := "Integrity-relevant setting changed: " + key
+		if weakening {
+			title = "Security setting weakened: " + key
+		}
+		s.notifyAuditors(r, audit.TConfigChanged, title, fmt.Sprintf("%s changed %s.", by, key))
 	}
 	return nil
 }
 
 func (s *Server) propose(r *http.Request, key string, before, after any, reason string) (*store.Proposal, error) {
+	return s.proposeValue(r, key, map[string]any{"before": Redact(toJSONValue(before)), "after": Redact(toJSONValue(after))}, after, reason, key)
+}
+
+// proposeValue files a dual-control proposal. display is the redacted change shown to approvers,
+// value is stored encrypted and applied on approval; label names the change in notifications.
+func (s *Server) proposeValue(r *http.Request, key string, display map[string]any, value any, reason, label string) (*store.Proposal, error) {
 	id := pr(r).id
-	raw, err := json.Marshal(after)
+	raw, err := json.Marshal(value)
 	if err != nil {
 		return nil, err
 	}
@@ -466,8 +530,8 @@ func (s *Server) propose(r *http.Request, key string, before, after any, reason 
 	if err != nil {
 		return nil, err
 	}
-	p.Display, _ = json.Marshal(map[string]any{"before": Redact(toJSONValue(before)), "after": Redact(toJSONValue(after))})
-	if err := s.emit(r, audit.Event{Type: audit.TDualControl, Severity: audit.SevHigh, Outcome: audit.OutcomePending, Subject: &audit.Subject{Kind: "setting", Name: key},
+	p.Display, _ = json.Marshal(display)
+	if err := s.emit(r, audit.Event{Type: audit.TDualControl, Severity: audit.SevHigh, Outcome: audit.OutcomePending, Subject: proposalSubject(key),
 		Data: map[string]any{"action": "proposed", "proposal_id": p.ID, "change": json.RawMessage(p.Display), "reason": p.Reason}}); err != nil {
 		return nil, err
 	}
@@ -476,10 +540,18 @@ func (s *Server) propose(r *http.Request, key string, before, after any, reason 
 	}
 	if s.o.Notifier != nil {
 		s.o.Notifier.Notify(r.Context(), notify.Message{Event: audit.TDualControl, Severity: audit.SevHigh, To: []string{notify.ToAuditors, notify.ToAdmins},
-			Title: "Four-eyes approval needed: " + key, URL: strings.TrimRight(s.cfg.PublicURL, "/") + "/settings",
-			Body: fmt.Sprintf("%s proposed to change %s. A second admin or auditor has to approve it.", id.UserName, key)})
+			Title: "Four-eyes approval needed: " + label, URL: strings.TrimRight(s.cfg.PublicURL, "/") + "/settings",
+			Body: fmt.Sprintf("%s proposed to change %s. A second admin or auditor has to approve it.", id.UserName, label)})
 	}
 	return p, nil
+}
+
+func proposalSubject(key string) *audit.Subject {
+	if kind, id, ok := strings.Cut(key, ":"); ok && isPrivilegedProposal(key) {
+		k, _, _ := strings.Cut(kind, ".")
+		return &audit.Subject{Kind: k, ID: id, Name: key}
+	}
+	return &audit.Subject{Kind: "setting", Name: key}
 }
 
 func (s *Server) listProposals(w http.ResponseWriter, r *http.Request) {
@@ -509,6 +581,12 @@ func (s *Server) decideProposal(w http.ResponseWriter, r *http.Request, approve 
 		s.fail(w, r, fmt.Errorf("%w: a second person must decide this proposal", auth.ErrForbidden))
 		return
 	}
+	if approve {
+		if err := s.mayApprove(r, p); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
 	if p.Status != store.ProposalPending {
 		s.fail(w, r, fmt.Errorf("%w: proposal is %s", auth.ErrConflict, p.Status))
 		return
@@ -524,7 +602,7 @@ func (s *Server) decideProposal(w http.ResponseWriter, r *http.Request, approve 
 	if approve {
 		action, outcome, p.Status = "approved", audit.OutcomeSuccess, store.ProposalApproved
 	}
-	if err := s.emit(r, audit.Event{Type: audit.TDualControl, Severity: audit.SevHigh, Outcome: outcome, Subject: &audit.Subject{Kind: "setting", Name: p.Key},
+	if err := s.emit(r, audit.Event{Type: audit.TDualControl, Severity: audit.SevHigh, Outcome: outcome, Subject: proposalSubject(p.Key),
 		Data: map[string]any{"action": action, "proposal_id": p.ID, "proposed_by": p.ProposerName, "comment": p.Comment}}); err != nil {
 		s.fail(w, r, err)
 		return
@@ -547,6 +625,13 @@ func (s *Server) decideProposal(w http.ResponseWriter, r *http.Request, approve 
 }
 
 func (s *Server) applyProposal(r *http.Request, p *store.Proposal) error {
+	if isPrivilegedProposal(p.Key) {
+		v, err := s.openPrivValue(p)
+		if err != nil {
+			return err
+		}
+		return s.applyPrivilegedProposal(r, p, v)
+	}
 	raw, err := s.o.Box.Open("dualcontrol:"+p.ID, p.ValueEnc)
 	if err != nil {
 		return err

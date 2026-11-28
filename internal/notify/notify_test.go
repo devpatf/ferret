@@ -6,8 +6,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/devpatf/ferret/internal/secrets"
 	"github.com/devpatf/ferret/internal/store"
@@ -98,5 +100,41 @@ func TestMatchEvent(t *testing.T) {
 func TestHeaderSafe(t *testing.T) {
 	if headerSafe("a\r\nX-Evil: 1") != "a  X-Evil: 1" {
 		t.Fatal(headerSafe("a\r\nX-Evil: 1"))
+	}
+}
+
+// Notifications never reach link-local or metadata addresses (SSRF), but private and loopback
+// receivers work.
+func TestSSRFDeniedAddresses(t *testing.T) {
+	for _, u := range []string{"http://169.254.169.254/latest/meta-data/", "http://[fd00:ec2::254]/", "http://[fe80::1]/x", "http://0.0.0.0:80/", "http://[::ffff:169.254.169.254]/", "https://user:pw@hooks.example.com/"} {
+		if ValidateURL(u) == nil {
+			t.Fatalf("%s accepted", u)
+		}
+	}
+	for _, u := range []string{"https://hooks.example.com/x", "http://192.168.1.20:8080/", "http://10.0.0.5/", "http://127.0.0.1:2586/"} {
+		if err := ValidateURL(u); err != nil {
+			t.Fatalf("%s rejected: %v", u, err)
+		}
+	}
+	// the dialer check also catches host names resolving to denied addresses (and redirects)
+	c := SafeClient(2 * time.Second)
+	req, _ := http.NewRequest("POST", "http://169.254.169.254.nip.invalid/", nil)
+	req.URL.Host = "169.254.169.254:80"
+	if _, err := c.Do(req); err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("dial to metadata address: %v", err)
+	}
+	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer ok.Close()
+	if resp, err := c.Post(ok.URL, "text/plain", nil); err != nil {
+		t.Fatalf("loopback receiver: %v", err)
+	} else {
+		resp.Body.Close()
+	}
+	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+	}))
+	defer redir.Close()
+	if _, err := c.Get(redir.URL); err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("redirect to metadata address: %v", err)
 	}
 }

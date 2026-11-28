@@ -69,6 +69,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, CodeInternal, "streaming unsupported")
 		return
 	}
+	streaming(w)
 	id := pr(r).id
 	ch, cancel := s.o.Audit.Subscribe()
 	defer cancel()

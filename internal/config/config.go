@@ -28,7 +28,10 @@ type Config struct {
 	OIDC          []OIDCProvider `yaml:"oidc"`
 	Log           Log            `yaml:"log"`
 	Banner        string         `yaml:"banner"`
-	Dev           bool           `yaml:"dev"` // relaxes cookie Secure flag for http://localhost
+	// ReservedLogins are never produced by "$user" in policies (default root, toor, admin,
+	// administrator; an explicit empty list disables the check).
+	ReservedLogins []string `yaml:"reserved_logins"`
+	Dev            bool     `yaml:"dev"` // relaxes cookie Secure flag for http://localhost
 }
 
 type Listen struct {

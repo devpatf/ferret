@@ -15,6 +15,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/devpatf/ferret/internal/audit"
+	"github.com/devpatf/ferret/internal/auth"
 	"github.com/devpatf/ferret/internal/config"
 	"github.com/devpatf/ferret/internal/core"
 	"github.com/devpatf/ferret/internal/ids"
@@ -191,7 +192,7 @@ func (s *Server) cliExchange(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	tok, secret := s.newToken(u.ID, "ferret login", []string{"cli"}, config.UserCertTTL)
+	tok, secret := s.newToken(u.ID, "ferret login", []string{ScopeCLI}, config.UserCertTTL)
 	if err := s.emit(r, audit.Event{Type: audit.TTokenChanged, Actor: auditActorFor(id, p.ip.String()), Subject: &audit.Subject{Kind: "token", ID: tok.ID, Name: tok.Name},
 		Data: map[string]any{"action": "created", "scopes": tok.Scopes, "expires_at": tok.ExpiresAt, "via": "cli_login"}}); err != nil {
 		s.fail(w, r, err)
@@ -207,12 +208,20 @@ func (s *Server) cliExchange(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// SSOFreshForCerts bounds the age of the last SSO login of an SSO user renewing a certificate with
+// a `ferret login` token (the lifetime of the web session the login was made from).
+var SSOFreshForCerts = config.WebSessionTTL
+
 func (s *Server) certsUser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		PublicKey string `json:"public_key"`
 	}
 	if err := decode(r, &req); err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	if u := pr(r).user; u.Source != core.SourceLocal && (u.LastSSOAt == nil || s.now().Sub(*u.LastSSOAt) > SSOFreshForCerts) {
+		s.fail(w, r, fmt.Errorf("%w: your last SSO login is too old; run `ferret login` again", auth.ErrReauthRequired))
 		return
 	}
 	cert, err := s.issueCert(r, pr(r).id, req.PublicKey)

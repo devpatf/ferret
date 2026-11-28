@@ -151,13 +151,16 @@ func (s *Server) getApproval(w http.ResponseWriter, r *http.Request) {
 func (s *Server) approveApproval(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		WebAuthn *auth.Assertion `json:"webauthn"`
+		// AcknowledgeSourceIP is the SSH source address the user confirmed (required when the
+		// browser's address differs from it).
+		AcknowledgeSourceIP string `json:"acknowledge_source_ip"`
 	}
 	if err := decodeOptional(r, &req); err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	p := pr(r)
-	if err := s.o.Approvals.Approve(r.Context(), chi.URLParam(r, "code"), p.sess, p.ip, req.WebAuthn); err != nil {
+	if err := s.o.Approvals.Approve(r.Context(), chi.URLParam(r, "code"), p.sess, p.ip, req.WebAuthn, req.AcknowledgeSourceIP); err != nil {
 		s.fail(w, r, err)
 		return
 	}

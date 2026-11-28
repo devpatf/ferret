@@ -272,8 +272,40 @@ func sameIP(browser netip.Addr, ssh string) bool {
 	return err == nil && browser.IsValid() && s.Unmap() == browser.Unmap()
 }
 
-// Approve confirms a pending approval as the session user.
-func (a *Approvals) Approve(ctx context.Context, code string, sess *Session, browserIP netip.Addr, assertion *Assertion) error {
+// LoginApprovalFresh bounds how old the authentication behind a browser login approval may be.
+var LoginApprovalFresh = 5 * time.Minute
+
+// ErrSourceIPAck is returned when the browser's address differs from the SSH client's and the
+// request did not acknowledge the SSH source address.
+var ErrSourceIPAck = fmt.Errorf("%w: your browser's address differs from the SSH client's address; confirm the SSH source address (acknowledge_source_ip) to approve", ErrBadRequest)
+
+// freshSSO: an SSO session whose IdP-asserted auth_time is at most d old.
+func (a *Approvals) freshSSO(sess *Session, d time.Duration) bool {
+	return sess.Identity.Method == core.AuthOIDC && sess.Record.HasFlag(FlagIdPAuthTime) && a.s.FreshAuth(sess, d)
+}
+
+// freshStrong: an authentication at most d old that was either an SSO login with an IdP-asserted
+// auth_time or a local authentication with a second factor (password+TOTP, passkey).
+func (a *Approvals) freshStrong(sess *Session, d time.Duration) bool {
+	if sess.Identity.Method == core.AuthOIDC {
+		return a.freshSSO(sess, d)
+	}
+	return a.s.FreshAuth(sess, d) && hasSecondFactor(sess.Identity.AMR)
+}
+
+func hasSecondFactor(amr []string) bool {
+	for _, m := range amr {
+		switch m {
+		case "otp", "hwk", "mfa":
+			return true
+		}
+	}
+	return false
+}
+
+// Approve confirms a pending approval as the session user. ackIP is the SSH source address the user
+// confirmed on the page; it is required when the browser's address differs from it.
+func (a *Approvals) Approve(ctx context.Context, code string, sess *Session, browserIP netip.Addr, assertion *Assertion, ackIP string) error {
 	if sess.Enrollment() {
 		return ErrForbidden
 	}
@@ -292,6 +324,16 @@ func (a *Approvals) Approve(ctx context.Context, code string, sess *Session, bro
 			Outcome: audit.OutcomeDenied, Data: a.data(p, "rejected", map[string]any{"reason": "ip_mismatch", "browser_ip": browserIP.String()})})
 		return fmt.Errorf("%w: your browser's address differs from the SSH client's address", ErrForbidden)
 	}
+	same := sameIP(browserIP, p.req.SourceIP)
+	if p.req.Purpose == core.ApprovalLogin && !same {
+		// consent phishing: whoever approves from elsewhere has to confirm the SSH source address
+		// explicitly (checked before a passkey assertion is consumed)
+		ack, err := netip.ParseAddr(strings.TrimSpace(ackIP))
+		src, err2 := netip.ParseAddr(p.req.SourceIP)
+		if err != nil || err2 != nil || ack.Unmap() != src.Unmap() {
+			return ErrSourceIPAck
+		}
+	}
 	acr, amr := sess.Identity.ACR, sess.Identity.AMR
 	fresh := false
 	if assertion != nil {
@@ -299,11 +341,13 @@ func (a *Approvals) Approve(ctx context.Context, code string, sess *Session, bro
 			return ErrInvalidCredentials
 		}
 		fresh, acr, amr = true, "mfa", []string{"hwk"}
-	} else if sess.Identity.Method == core.AuthOIDC && a.s.FreshAuth(sess, SSOFreshForConfirm) {
-		fresh = true
+	} else if p.req.Purpose == core.ApprovalConfirm {
+		fresh = a.freshSSO(sess, SSOFreshForConfirm)
+	} else {
+		fresh = a.freshStrong(sess, LoginApprovalFresh)
 	}
-	if p.req.Purpose == core.ApprovalConfirm && !fresh {
-		return ErrReauthRequired
+	if !fresh {
+		return fmt.Errorf("%w: approving needs a passkey confirmation or a fresh login (SSO, or password and second factor)", ErrReauthRequired)
 	}
 	id, err := a.s.st.IdentityFor(ctx, sess.User, core.AuthBrowser)
 	if err != nil {
@@ -314,7 +358,7 @@ func (a *Approvals) Approve(ctx context.Context, code string, sess *Session, bro
 		id.SourceIP = ip
 	}
 	if _, err := a.s.emit(ctx, audit.Event{Type: audit.TLoginApproval, Actor: ActorFor(sess.Identity), Subject: a.subject(p), Outcome: audit.OutcomeSuccess,
-		Data: a.data(p, "approved", map[string]any{"browser_ip": browserIP.String(), "fresh": fresh})}); err != nil {
+		Data: a.data(p, "approved", map[string]any{"browser_ip": browserIP.String(), "fresh": fresh, "same_ip": same})}); err != nil {
 		return err
 	}
 	a.mu.Lock()

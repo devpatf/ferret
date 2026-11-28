@@ -118,6 +118,7 @@ func (s *Server) auditExport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/x-tar")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	w.Header().Set("Cache-Control", "no-store")
+	longWrite(w)
 	if err := s.o.Audit.Export(r.Context(), ExportOptions{From: from, To: to, IncludeRecordings: req.IncludeRecordings, RecordingsDir: s.cfg.Path("recordings")}, w); err != nil {
 		s.log.Error("audit export failed", "err", err)
 	}

@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -22,8 +23,12 @@ import (
 	"github.com/devpatf/ferret/internal/config"
 	"github.com/devpatf/ferret/internal/core"
 	"github.com/devpatf/ferret/internal/ids"
+	"github.com/devpatf/ferret/internal/notify"
 	"github.com/devpatf/ferret/internal/store"
 )
+
+// ErrSetupRequired rejects SSO logins before the first-run setup created the first administrator.
+var ErrSetupRequired = fmt.Errorf("%w: first-run setup is not complete; create the first administrator first", ErrForbidden)
 
 // OIDCBindCookie binds an authorization request to the browser that started it (login CSRF).
 const OIDCBindCookie = "ferret_oidc"
@@ -161,6 +166,9 @@ func (o *OIDC) Start(ctx context.Context, providerID, returnTo string, reauth bo
 	if reauth && current == nil {
 		return nil, ErrSessionInvalid
 	}
+	if o.s.SetupRequired(ctx) {
+		return nil, ErrSetupRequired
+	}
 	bind := ids.HexToken(32)
 	st := &oidcState{
 		provider: providerID, nonce: ids.HexToken(16), verifier: oauth2.GenerateVerifier(), returnTo: SafeReturnTo(returnTo),
@@ -212,14 +220,15 @@ type CallbackResult struct {
 
 // Mapping is the result of applying a provider's claim mapping.
 type Mapping struct {
-	Username     string   `json:"username"`
-	Email        string   `json:"email,omitempty"`
-	DisplayName  string   `json:"display_name,omitempty"`
-	IdPGroups    []string `json:"idp_groups"`
-	Groups       []string `json:"groups"`
-	Roles        []string `json:"roles"`
-	Allowed      bool     `json:"allowed"`
-	DeniedReason string   `json:"denied_reason,omitempty"`
+	Username      string   `json:"username"`
+	Email         string   `json:"email,omitempty"`
+	EmailVerified bool     `json:"email_verified"`
+	DisplayName   string   `json:"display_name,omitempty"`
+	IdPGroups     []string `json:"idp_groups"`
+	Groups        []string `json:"groups"`
+	Roles         []string `json:"roles"`
+	Allowed       bool     `json:"allowed"`
+	DeniedReason  string   `json:"denied_reason,omitempty"`
 }
 
 var usernameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
@@ -227,18 +236,29 @@ var usernameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 // MapClaims applies username/groups/role mapping and allowed_groups to claims.
 func MapClaims(pc *config.OIDCProvider, claims map[string]any) *Mapping {
 	m := &Mapping{IdPGroups: []string{}, Groups: []string{}, Roles: []string{}}
-	m.Username = claimString(claims, pc.UsernameClaim)
-	if m.Username == "" {
-		if e := claimString(claims, "email"); e != "" {
-			m.Username, _, _ = strings.Cut(e, "@")
-		}
-	}
 	m.Email = claimString(claims, "email")
+	switch v := claims["email_verified"].(type) {
+	case bool:
+		m.EmailVerified = v
+	case string:
+		m.EmailVerified = strings.EqualFold(v, "true")
+	}
+	m.Username = claimString(claims, pc.UsernameClaim)
+	if m.Username == "" && m.Email != "" && m.EmailVerified {
+		// only a verified address may name the account (an unverified one is attacker-chosen)
+		m.Username, _, _ = strings.Cut(m.Email, "@")
+	}
 	m.DisplayName = claimString(claims, "name")
 	m.IdPGroups = claimStrings(claimPath(claims, pc.GroupsClaim))
 	seenG, seenR := map[string]bool{}, map[string]bool{}
 	for _, g := range m.IdPGroups {
+		// IdP groups are namespaced by the provider ("corp:db-team") so that an IdP group can never
+		// stand in for a local group or another provider's group of the same name; group_map maps
+		// explicitly (unmapped groups are then ignored).
 		fg := g
+		if pc.ID != "" {
+			fg = pc.ID + ":" + g
+		}
 		if len(pc.GroupMap) > 0 {
 			var ok bool
 			if fg, ok = pc.GroupMap[g]; !ok {
@@ -259,20 +279,23 @@ func MapClaims(pc *config.OIDCProvider, claims map[string]any) *Mapping {
 	m.Allowed = true
 	if !usernameRe.MatchString(m.Username) {
 		m.Allowed, m.DeniedReason = false, "no usable username claim"
-	} else if len(pc.AllowedGroups) > 0 {
-		ok := false
-		for _, a := range pc.AllowedGroups {
-			for _, g := range m.IdPGroups {
-				if a == g {
-					ok = true
-				}
-			}
-		}
-		if !ok {
-			m.Allowed, m.DeniedReason = false, "not a member of an allowed group"
-		}
+	} else if !groupsAllowed(pc, m.IdPGroups) {
+		m.Allowed, m.DeniedReason = false, "not a member of an allowed group"
 	}
 	return m
+}
+
+// groupsAllowed applies allowed_groups (raw IdP group names) to the user's IdP groups.
+func groupsAllowed(pc *config.OIDCProvider, idpGroups []string) bool {
+	if len(pc.AllowedGroups) == 0 {
+		return true
+	}
+	for _, a := range pc.AllowedGroups {
+		if slices.Contains(idpGroups, a) {
+			return true
+		}
+	}
+	return false
 }
 
 // claimPath resolves a dotted path ("realm_access.roles") in a claims map.
@@ -374,6 +397,11 @@ func (o *OIDC) Callback(ctx context.Context, providerID, state, code, idpError, 
 		return fail("claims", nil, nil)
 	}
 	m := MapClaims(&p.cfg, claims)
+	// First-run setup creates the first (local) administrator; an SSO user provisioned before that
+	// would make the setup impossible.
+	if o.s.SetupRequired(ctx) {
+		return fail("setup_required", nil, ErrSetupRequired)
+	}
 	u, provisioned, err := o.resolveUser(ctx, &p.cfg, idt.Subject, m)
 	if err != nil {
 		return fail("provisioning", nil, err)
@@ -385,17 +413,20 @@ func (o *OIDC) Callback(ctx context.Context, providerID, state, code, idpError, 
 		return fail("disabled", u, nil)
 	}
 	authTime := o.s.now().UTC()
+	var flags []string
 	if at, ok := claims["auth_time"].(float64); ok && at > 0 {
 		authTime = time.Unix(int64(at), 0).UTC()
 		if authTime.After(o.s.now()) {
 			authTime = o.s.now().UTC()
 		}
+		flags = []string{FlagIdPAuthTime}
 	}
 	if st.reauth {
 		if u.ID != st.reauthUser {
 			return fail("reauth_user_mismatch", u, fmt.Errorf("%w: re-authentication must use the same account", ErrForbidden))
 		}
-		if authTime.Before(st.started.Add(-30 * time.Second)) {
+		// without an IdP-asserted auth_time nothing proves that the IdP authenticated the user again
+		if len(flags) == 0 || authTime.Before(st.started.Add(-30*time.Second)) {
 			return fail("reauth_not_fresh", u, fmt.Errorf("%w: identity provider did not perform a fresh login", ErrReauthRequired))
 		}
 	}
@@ -427,20 +458,47 @@ func (o *OIDC) Callback(ctx context.Context, providerID, state, code, idpError, 
 	if err := o.s.st.UpsertIdentity(ctx, u.ID, providerID, idt.Subject, storableClaims(claims)); err != nil {
 		return nil, err
 	}
-	if err := o.s.st.SyncIdPGroups(ctx, u.ID, m.Groups); err != nil {
+	if err := o.s.st.SyncProviderGroups(ctx, u.ID, providerID, m.Groups); err != nil {
 		return nil, err
 	}
-	if err := o.s.st.SyncIdPRoles(ctx, u.ID, providerID, m.Roles); err != nil {
+	if err := o.s.st.SyncIdPRoles(ctx, u.ID, providerID, o.staffConflictFree(ctx, u.ID, u.Name, providerID, m.Roles)); err != nil {
 		return nil, err
 	}
 	sess, cookie, err := o.s.CreateSession(ctx, NewSessionParams{
 		User: u, Method: core.AuthOIDC, ACR: acr, AMR: amr, Provider: providerID, OIDCSID: claimString(claims, "sid"),
-		Refresh: tok.RefreshToken, IP: ip, UserAgent: ua, AuthTime: authTime,
+		Refresh: tok.RefreshToken, IP: ip, UserAgent: ua, AuthTime: authTime, Flags: flags,
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &CallbackResult{Session: sess, Cookie: cookie, ReturnTo: st.returnTo, Reauth: st.reauth, OldSession: st.oldSession}, nil
+}
+
+// staffConflictFree returns roles without admin and auditor if granting them would give the user
+// both staff roles (they are mutually exclusive): then neither is granted by the IdP, a
+// high-severity event is emitted and admins and auditors are notified.
+func (o *OIDC) staffConflictFree(ctx context.Context, userID, userName, provider string, roles []string) []string {
+	mAdmin, mAud := slices.Contains(roles, core.RoleAdmin), slices.Contains(roles, core.RoleAuditor)
+	if !mAdmin && !mAud {
+		return roles
+	}
+	conflict := mAdmin && mAud
+	if !conflict {
+		cur, _ := o.s.st.UserRoles(ctx, userID)
+		idp, _ := o.s.st.IdPRoles(ctx, userID, provider)
+		other := slices.DeleteFunc(slices.Clone(cur), func(r string) bool { return slices.Contains(idp, r) })
+		conflict = (mAdmin && slices.Contains(other, core.RoleAuditor)) || (mAud && slices.Contains(other, core.RoleAdmin))
+	}
+	if !conflict {
+		return roles
+	}
+	_, _ = o.s.emit(ctx, audit.Event{Type: audit.TRoleChanged, Severity: audit.SevHigh, Actor: audit.Actor{Kind: audit.ActorSystem, Name: "oidc:" + provider},
+		Subject: &audit.Subject{Kind: "user", ID: userID, Name: userName}, Outcome: audit.OutcomeDenied,
+		Data: map[string]any{"reason": "admin_auditor_conflict", "provider": provider, "mapped_roles": roles}})
+	o.s.notifyMsg(ctx, notify.Message{Event: audit.TRoleChanged, Severity: audit.SevHigh, To: []string{notify.ToAdmins, notify.ToAuditors},
+		Title: "Conflicting staff roles from the identity provider", Users: []string{userName},
+		Body: fmt.Sprintf("The role mapping of provider %s would make %s both admin and auditor; neither role was granted.", provider, userName)})
+	return slices.DeleteFunc(slices.Clone(roles), func(r string) bool { return r == core.RoleAdmin || r == core.RoleAuditor })
 }
 
 func storableClaims(c map[string]any) map[string]any {
@@ -468,10 +526,13 @@ func (o *OIDC) resolveUser(ctx context.Context, pc *config.OIDCProvider, subject
 		return nil, false, fmt.Errorf("%w: %s", ErrForbidden, m.DeniedReason)
 	}
 	source := core.SourceOIDCPrefix + pc.ID
-	// a user pre-created by an admin for this provider (same name, no identity yet) is linked
+	// A user pre-created by an admin for this provider is normally linked by its subject (stored at
+	// pre-provisioning, found above). Without a stored subject it is linked only if the admin gave an
+	// e-mail address and the IdP asserts exactly that address as verified – never by name alone
+	// (whoever registers the name at the IdP first would get the account and its roles).
 	if ex, err := o.s.st.GetUserByName(ctx, m.Username); err == nil {
 		has, _ := o.s.st.HasIdentity(ctx, ex.ID, pc.ID)
-		if ex.Source == source && !has {
+		if ex.Source == source && !has && ex.Email != "" && m.EmailVerified && ex.Email == m.Email {
 			return ex, false, nil
 		}
 		// never link to a local account or another provider's account by name (account takeover)
@@ -534,8 +595,18 @@ func (o *OIDC) Backchannel(ctx context.Context, providerID, logoutToken string) 
 		Data: map[string]any{"reason": "backchannel_logout", "provider": providerID, "by_sid": c.SID != ""}}); err != nil {
 		return err
 	}
-	_, err = o.s.st.DeleteWebSessionsByOIDC(ctx, providerID, c.SID, userID)
-	return err
+	users, err := o.s.st.DeleteWebSessionsByOIDC(ctx, providerID, c.SID, userID)
+	if err != nil {
+		return err
+	}
+	// `ferret login` tokens must not outlive the IdP session they were obtained with
+	if userID != "" {
+		users = append(users, userID)
+	}
+	for _, u := range users {
+		_, _ = o.s.st.DeleteUserCLITokens(ctx, u)
+	}
+	return nil
 }
 
 // RevalidateOnce refreshes tokens of OIDC sessions not revalidated for RefreshInterval. Sessions
@@ -569,20 +640,32 @@ func (o *OIDC) revalidate(ctx context.Context, ws *store.WebSession) {
 		}
 		return
 	}
+	subject, _ := o.s.st.IdentitySubject(ctx, ws.UserID, ws.Provider)
+	claims := map[string]any{}
 	if raw, _ := tok.Extra("id_token").(string); raw != "" {
-		if idt, err := p.verifier.Verify(o.ctx(ctx), raw); err == nil {
-			claims := map[string]any{}
-			if idt.Claims(&claims) == nil {
-				if m := MapClaims(&p.cfg, claims); !m.Allowed {
-					o.drop(ctx, ws, "no_longer_allowed")
-					return
-				} else {
-					_ = o.s.st.SyncIdPGroups(ctx, ws.UserID, m.Groups)
-					_ = o.s.st.SyncIdPRoles(ctx, ws.UserID, ws.Provider, m.Roles)
-				}
-			}
+		idt, err := p.verifier.Verify(o.ctx(ctx), raw)
+		if err != nil || idt.Claims(&claims) != nil || idt.Subject != subject {
+			o.drop(ctx, ws, "idp_revalidation_failed")
+			return
+		}
+	} else {
+		// no ID token in the refresh response: allowed_groups and the group/role mapping are
+		// re-checked against the userinfo endpoint; if that is not possible, revalidation failed
+		ui, err := p.op.UserInfo(o.ctx(ctx), oauth2.StaticTokenSource(tok))
+		if err != nil || ui.Claims(&claims) != nil || ui.Subject != subject || subject == "" {
+			o.drop(ctx, ws, "idp_revalidation_failed")
+			return
 		}
 	}
+	m := MapClaims(&p.cfg, claims)
+	if !groupsAllowed(&p.cfg, m.IdPGroups) {
+		o.drop(ctx, ws, "no_longer_allowed")
+		return
+	}
+	var id core.Identity
+	_ = json.Unmarshal([]byte(ws.Identity), &id)
+	_ = o.s.st.SyncProviderGroups(ctx, ws.UserID, ws.Provider, m.Groups)
+	_ = o.s.st.SyncIdPRoles(ctx, ws.UserID, ws.Provider, o.staffConflictFree(ctx, ws.UserID, id.UserName, ws.Provider, m.Roles))
 	next := string(rt)
 	if tok.RefreshToken != "" {
 		next = tok.RefreshToken
@@ -603,6 +686,7 @@ func (o *OIDC) drop(ctx context.Context, ws *store.WebSession, reason string) {
 		return
 	}
 	_ = o.s.st.DeleteWebSession(ctx, ws.IDHash)
+	_, _ = o.s.st.DeleteUserCLITokens(ctx, ws.UserID)
 }
 
 // Run revalidates OIDC sessions every minute and prunes expired sessions until ctx is done.
