@@ -20,7 +20,7 @@
 .top { position: sticky; top: 0; z-index: 25; display: flex; align-items: center; gap: 12px; height: var(--topbar-h);
   padding-left: max(var(--gutter), env(safe-area-inset-left, 0px)); padding-right: max(var(--gutter), env(safe-area-inset-right, 0px)); padding-top: env(safe-area-inset-top, 0px); box-sizing: content-box;
   background: color-mix(in oklab, var(--bg) 88%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
-.crumb { font: 600 15px/1 var(--sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.crumb { font: 600 15px/1.4 var(--sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .crumb span { color: var(--fg-subtle); font-weight: 400; }
 .search { display: flex; align-items: center; gap: 8px; height: 34px; width: min(300px, 30vw); padding: 0 8px 0 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--fg-subtle); font-size: 13px; cursor: text; text-align: left; }
 .search:hover { border-color: var(--line-strong); }

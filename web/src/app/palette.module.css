@@ -9,7 +9,7 @@
 .item :global(.ic) { color: var(--fg-subtle); }
 .item[aria-selected="true"] { background: color-mix(in oklab, var(--accent) 11%, transparent); }
 .item[aria-selected="true"] :global(.ic) { color: var(--accent); }
-.item small { margin-left: auto; color: var(--fg-subtle); font: 400 12px/1 var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
+.item small { margin-left: auto; color: var(--fg-subtle); font: 400 12px/1.4 var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
 .item code { font-size: 13px; }
 .empty { padding: 18px 14px; color: var(--fg-muted); font-size: 13.5px; }
 .foot { display: flex; gap: 14px; padding: 8px 14px; border-top: 1px solid var(--line); font-size: 12px; color: var(--fg-subtle); }
