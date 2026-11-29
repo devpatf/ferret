@@ -6,8 +6,9 @@ import { api, isApiError } from "../../api/client";
 import { q, V1 } from "../../api/queries";
 import type { Target, TargetTest } from "../../api/types";
 import { useT, type TFunc } from "../../i18n";
-import { Badge, Button, Card, Dialog, Drawer, Empty, ExplainPath, Field, FingerprintChip, Icon, Input, Kv, LabeledInput, Notice, PageHeader, Randomart, Select, SkeletonRows, Switch, TableWrap, Tags, Textarea, tableCls, toast, type Step } from "../../ui";
+import { Badge, Button, Card, CommandChip, Dialog, Drawer, Empty, ExplainPath, Field, FingerprintChip, Icon, Input, Kv, LabeledInput, Notice, PageHeader, Randomart, Select, SkeletonRows, Switch, TableWrap, Tags, Textarea, tableCls, toast, type Step } from "../../ui";
 import { when } from "../../lib/fmt";
+import { targetSetupScript } from "../../lib/targetSetup";
 import { ListInput, listToTags, tagsToList } from "./common";
 
 export default function CfgTargets() {
@@ -90,7 +91,7 @@ export default function CfgTargets() {
           </table>
         </TableWrap>
       )}
-      {open && <TargetDrawer target={open === "new" ? null : open} onClose={() => setOpen(null)} />}
+      {open && <TargetDrawer key={open === "new" ? "new" : open.id} target={open === "new" ? null : open} onCreated={setOpen} onClose={() => setOpen(null)} />}
     </>
   );
 }
@@ -101,7 +102,7 @@ export function authLabel(a: string, t: TFunc) {
 
 const EMPTY: Partial<Target> = { name: "", address: "", port: 22, tags: {}, auth: "ferret-ca", description: "", enabled: true, host_ca: "" };
 
-function TargetDrawer({ target, onClose }: { target: Target | null; onClose: () => void }) {
+function TargetDrawer({ target, onCreated, onClose }: { target: Target | null; onCreated: (t: Target) => void; onClose: () => void }) {
   const t = useT();
   const qc = useQueryClient();
   const isNew = !target;
@@ -120,11 +121,12 @@ function TargetDrawer({ target, onClose }: { target: Target | null; onClose: () 
       const body = { ...form, tags: listToTags(tags), port: Number(form.port) || 22, secret: secret || undefined };
       return isNew ? api.post<Target>(`${V1}/targets`, body) : api.put<Target>(`${V1}/targets/${target!.id}`, body);
     },
-    onSuccess: () => {
+    onSuccess: (saved) => {
       void qc.invalidateQueries({ queryKey: ["targets"] });
       void qc.invalidateQueries({ queryKey: ["my-targets"] });
       toast(isNew ? t("cfgTargets.created") : t("cfgTargets.saved"));
-      if (isNew) onClose();
+      // a new target opens in view mode: next steps are preparing the host, testing and pinning
+      if (isNew) onCreated(saved);
       else setEdit(false);
     },
   });
@@ -140,6 +142,8 @@ function TargetDrawer({ target, onClose }: { target: Target | null; onClose: () 
       toast(t("cfgTargets.pinned"), { icon: "key" });
     },
   });
+  const ca = useQuery({ ...q.ca(), enabled: !edit && target?.auth === "ferret-ca" });
+  const setup = ca.data ? targetSetupScript(ca.data.target_ca) : null;
   const remove = useMutation({
     mutationFn: () => api.del(`${V1}/targets/${target!.id}`),
     onSuccess: () => {
@@ -245,6 +249,14 @@ function TargetDrawer({ target, onClose }: { target: Target | null; onClose: () 
               [t("cfgTargets.updated"), `${when(target!.updated_at)} UTC`],
             ]}
           />
+          {target!.auth === "ferret-ca" && (
+            <div className="stack">
+              <div className="label">{t("cfgTargets.setup")}</div>
+              <p className="small muted" style={{ margin: 0 }}>{t("cfgTargets.setupBody")}</p>
+              {ca.isPending ? <SkeletonRows rows={1} h={120} /> : setup ? <CommandChip command={setup} prompt="" multiline /> : <Notice tone="err">{ca.isError && isApiError(ca.error) ? ca.error.message : t("common.error")}</Notice>}
+              <p className="small muted" style={{ margin: 0 }}>{t("cfgTargets.setupLogin")}</p>
+            </div>
+          )}
           <div className="stack">
             <div className="label">{t("cfgTargets.hostKey")}</div>
             {target!.host_key_pins?.length ? (
