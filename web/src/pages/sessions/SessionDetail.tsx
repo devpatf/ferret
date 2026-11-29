@@ -87,7 +87,7 @@ function DetailView({ d }: { d: Detail }) {
           </>
         }
       />
-      {live ? <LiveView id={ss.id} what={what} /> : d.recording ? <Recording d={d} initialT={Number(params.get("t")) || undefined} initialQ={params.get("q") ?? ""} /> : ss.recording_id ? (
+      {live && d.can_view_recording !== false ? <LiveView id={ss.id} what={what} /> : d.recording ? <Recording d={d} initialT={Number(params.get("t")) || undefined} initialQ={params.get("q") ?? ""} /> : ss.recording_id ? (
         // the server omits the recording info when the caller's role may not view it
         <Card>
           <Empty title={t("session.recordingHidden")} icon="lock">

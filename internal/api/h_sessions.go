@@ -111,8 +111,10 @@ func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	out := map[string]any{"session": x, "live": x.EndedAt == nil && s.isLive(x.ID)}
-	if x.RecordingID != "" && s.o.Recordings != nil && s.canViewRecordings(r, pr(r).id) {
+	canView := s.canViewRecordings(r, pr(r).id)
+	// can_view_recording also covers watching a live session, so the UI can explain instead of showing an empty screen
+	out := map[string]any{"session": x, "live": x.EndedAt == nil && s.isLive(x.ID), "can_view_recording": canView}
+	if x.RecordingID != "" && s.o.Recordings != nil && canView {
 		if info, err := s.o.Recordings.Info(r.Context(), x.RecordingID); err == nil {
 			out["recording"] = info
 		}

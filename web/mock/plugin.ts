@@ -201,7 +201,7 @@ on("GET", `${V}/sessions/:id`, (_r, res, p) => {
   if (!s) return err(res, 404, "not_found", "no such session");
   // the detail carries core.Session (no "live" inside) plus live and recording.Info
   const { live, ...session } = s;
-  return { session, live, recording: s.recording_id ? { id: s.recording_id, session_id: s.id, started: s.started_at, ended: s.ended_at ?? null, bytes: 49_356, chunks: 2, duration: 204.4, head: "9f3c1ae2b7d40c51e9a2f6b8c3d1e0f7a4b5c6d7e8f90123456789abcdef0e21a", sealed: !s.live } : undefined };
+  return { session, live, can_view_recording: true, recording: s.recording_id ? { id: s.recording_id, session_id: s.id, started: s.started_at, ended: s.ended_at ?? null, bytes: 49_356, chunks: 2, duration: 204.4, head: "9f3c1ae2b7d40c51e9a2f6b8c3d1e0f7a4b5c6d7e8f90123456789abcdef0e21a", sealed: !s.live } : undefined };
 });
 on("POST", `${V}/sessions/:id/terminate`, (_r, _s, p) => {
   const s = F.sessions.find((x) => x.id === p.id);

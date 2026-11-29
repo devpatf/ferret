@@ -396,7 +396,7 @@ to `/login?error=…`) so that no SSO user can be provisioned before the first l
 
 ### Sessions & recordings
 | GET | `/api/v1/sessions?active=&user=&target=&cursor=&limit=` | auditor/admin (users: own) → Session[] with `live: bool` |
-| GET | `/api/v1/sessions/{id}` | → `{session, recording?: recording.Info, live: bool}` |
+| GET | `/api/v1/sessions/{id}` | → `{session, recording?: recording.Info, live: bool, can_view_recording: bool}` (`recording` and watching only if `can_view_recording`) |
 | POST | `/api/v1/sessions/{id}/terminate` | admin `{reason}` (required) |
 | GET (WS) | `/api/v1/sessions/{id}/live` | auditor/admin; binary frames = terminal output; emits `session.watched` |
 | GET | `/api/v1/sessions/{id}/recording` | → `application/x-asciicast` (emits `recording.viewed`) |

@@ -115,3 +115,24 @@ func mustUser(h *harness, name string) *core.User {
 	}
 	return u
 }
+
+// TestSessionDetailCanView checks can_view_recording: auditors yes, admins only with admins_view_recordings.
+func TestSessionDetailCanView(t *testing.T) {
+	h := newHarness(t)
+	h.user("alice", core.RoleAdmin)
+	h.user("carol", core.RoleAuditor)
+	_ = h.st.CreateSession(t.Context(), &core.Session{ID: "s_x", UserID: mustUser(h, "alice").ID, UserName: "alice", TargetName: "db01", Login: "root", ClientIP: "203.0.113.9", Via: core.ViaDirect})
+	for name, want := range map[string]bool{"alice": false, "carol": true} {
+		var d struct {
+			CanView *bool `json:"can_view_recording"`
+		}
+		r := h.login(name).do("GET", "/api/v1/sessions/s_x", nil)
+		if r.Code != 200 {
+			t.Fatalf("%s: %d %s", name, r.Code, r.Body)
+		}
+		r.json(&d)
+		if d.CanView == nil || *d.CanView != want {
+			t.Fatalf("%s: can_view_recording = %v, want %v", name, d.CanView, want)
+		}
+	}
+}

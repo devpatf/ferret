@@ -292,6 +292,8 @@ export interface SessionDetail {
   session: Session;
   recording?: RecordingInfo;
   live: boolean;
+  /** false when the caller's role may neither replay nor watch (admins without security.admins_view_recordings) */
+  can_view_recording?: boolean;
 }
 
 export interface Actor {

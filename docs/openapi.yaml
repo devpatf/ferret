@@ -723,6 +723,7 @@ paths:
                   session: { $ref: "#/components/schemas/Session" }
                   recording: { $ref: "#/components/schemas/RecordingInfo" }
                   live: { type: boolean }
+                  can_view_recording: { type: boolean, description: "the caller may replay and watch (auditors; admins with security.admins_view_recordings)" }
         "404": { $ref: "#/components/responses/Error" }
   /api/v1/sessions/{id}/terminate:
     post:
