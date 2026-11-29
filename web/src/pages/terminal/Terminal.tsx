@@ -124,6 +124,8 @@ function Session({ target, login }: { target: string; login: string }) {
   };
 
   const end = () => {
+    // the close event's code/reason come from the server's reply and are not reliable for a client close
+    setExit((e) => e ?? t("terminal.endedByUser"));
     ws.current?.close(1000, "user");
   };
 

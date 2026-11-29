@@ -1,4 +1,5 @@
 /* The host gets its height from the caller's className (fit addon measures it); never from content. */
-.host { background: var(--term-bg); padding: 12px 14px; min-height: 0; overflow: hidden; }
+/* isolation: xterm layers use z-index up to 11; keep them inside the host so overlays next to it stay on top. */
+.host { background: var(--term-bg); padding: 12px 14px; min-height: 0; overflow: hidden; isolation: isolate; }
 .host :global(.xterm) { height: 100%; }
 .host :global(.xterm-viewport) { background: transparent !important; }
